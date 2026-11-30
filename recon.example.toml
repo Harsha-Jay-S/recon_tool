@@ -1,0 +1,10 @@
+default_profile = "local"
+
+[defaults]
+input = "targets.txt"
+scope = "scope.txt"
+out_dir = "out"
+
+[profiles.local]
+mode = "audit"
+# artifacts = "artifacts"  # required for the run command
