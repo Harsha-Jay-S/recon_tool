@@ -1,0 +1,153 @@
+.TH RECON-TOOL 1 "November 2026" "recon-tool" "User Commands"
+.SH NAME
+recon-tool \- validate and report on saved reconnaissance artifacts
+.SH SYNOPSIS
+.B python3 \-m dev1.runner
+.RI [ check | run | report ]
+.RI [ options ]
+.SH DESCRIPTION
+The integrated workflow uses Python 3.11 or newer on Linux.
+Invoke it from the project root, or add the project root to PYTHONPATH.
+It uses saved artifacts and optionally checks a single HTTP endpoint on
+127.0.0.1. The stages run in order: DNS normalization, service record
+validation, URL and JavaScript analysis, then report generation.
+.TP
+.B check
+The default command. Verify the target list, scope, artifact paths and
+loopback eligibility. Print the resolved settings and target count as JSON.
+The command opens the artifact files to verify readability.
+.RB Use " run " to validate their contents.
+.TP
+.B run
+Process all three input artifacts. Print the new run directory under out_dir.
+The three processed artifacts, report/report.json, report/report.md and
+report/run-meta.json are written there on success. The manifest records
+input and report hashes, stage status, and elapsed time for Dev2 through Dev4. A failed stage writes
+failure.json with its name and diagnostic when the run directory is writable.
+.TP
+.B report
+Read processed dev2.json, dev3.json and dev4.json directly from out_dir and
+write to out_dir/report. To regenerate a particular run, pass its directory
+via \-\-out-dir. This command preserves compatible older processed records
+and logs invalid rows as rejected.
+.SH OPTIONS
+.TP
+.BI \-\-config " PATH"
+Read TOML from PATH. The implicit path is recon.toml in the current directory.
+.TP
+.BI \-\-profile " NAME"
+Select a named TOML profile.
+.TP
+.BI \-\-in " PATH"
+Read newline-separated hostnames, IPv4 addresses or IPv4 CIDRs.
+The runner accepts up to 1,024 distinct targets and bounds range expansion.
+.TP
+.BI \-\-scope " PATH"
+Read scope entries from PATH. A hostname entry authorizes the hostname
+and its subdomains. IPv4 addresses and CIDRs are also accepted.
+Input and scope files support # comments.
+.TP
+.BI \-\-out-dir " PATH"
+Set the output directory.
+.TP
+.BI \-\-mode " audit|ctf"
+Set the profile mode. Both modes require scoped targets.
+Audit imports require empty Dev3 dirs arrays.
+.TP
+.BI \-\-artifacts " PATH"
+Set the input directory required by check and run.
+.TP
+.BI \-\-health-port " PORT"
+Enable one HTTP GET to 127.0.0.1:PORT/. Use ports 1 through 65535 and
+include 127.0.0.1 in input and scope. The request uses a three-second socket
+timeout and requires a 2xx response.
+.TP
+.BR \-h ", " \-\-help
+Display command and option help.
+.SH CONFIGURATION
+The TOML top level accepts default_profile, defaults, and profiles.
+Settings apply in this order: built-in defaults, the defaults table, the
+selected profile, and explicit CLI flags. With no TOML file, supply
+\-\-in, \-\-mode, \-\-scope and \-\-out-dir.
+Paths in TOML are relative to the TOML file. CLI paths are relative to the
+working directory.
+.PP
+Table keys input, scope, out_dir and artifacts are path strings. Their built-in
+values are targets.txt, scope.txt and out for the first three. Mode is
+the string audit (default) or ctf. The optional health_port is an integer.
+.PP
+.nf
+default_profile = "local"
+[defaults]
+input = "targets.txt"
+scope = "scope.txt"
+out_dir = "out"
+[profiles.local]
+mode = "audit"
+artifacts = "artifacts"
+.fi
+.SH ARTIFACT SCHEMAS
+All input files contain JSON. Supply an empty array for a valid stage with
+zero observations. Every input record host must be in the target list.
+.TP
+.B dev2.json
+Array of objects with host and ips (an array of IPv4 string values).
+The upstream {"results": [...]} wrapper is also accepted. An unresolved
+host is recorded in diagnostics and omitted from normalized records.
+.TP
+.B dev3.json
+Array of objects with host, ip (an IPv4 string or empty), port (integer
+1 through 65535), service (string), http (object or null), and dirs
+(array of strings). Empty dirs are required in audit and whenever http
+is null. Optional banner and source_tool are strings. Optional http.tech
+is an array of strings.
+.TP
+.B dev4.json
+Array of objects with host, optional urls (strings) and optional scripts
+(relative UTF-8 files inside the artifact directory). The analyzer collects
+quoted local path references and query parameter names. Secret hints are
+generic. The Markdown report contains aggregate counts.
+.SH EXIT STATUS
+.TP
+.B 0
+Requested command succeeded.
+.TP
+.B 1
+A required processing stage failed during run. See stderr and failure.json.
+.TP
+.B 2
+Invalid arguments, configuration or prerequisites. Standalone report also
+uses this status for missing input files or write errors.
+.SH TROUBLESHOOTING
+.TP
+.B Out-of-scope target
+Compare the target list with the exact hosts, domains and ranges approved
+in the scope file. Both profiles enforce scope on the integrated runner.
+.TP
+.B Missing or unreadable input
+Use the path shown in the diagnostic. Compare that path with the TOML
+location or current working directory as appropriate. Check file access and
+the three expected names.
+.TP
+.B Invalid or degraded stage
+Open failure.json in the printed run directory and inspect the relevant
+artifact row. For an audit directory-findings error, supply audit results
+with empty dirs.
+.TP
+.B Loopback failure
+Confirm the local service is listening on the configured port and returning
+a 2xx response to /. Check local permissions and the reported network error.
+.TP
+.B Report publication failed
+Confirm the output path is writable and has available disk space.
+For completed runs, use the timestamp and hashes in run-meta.json.
+.SH EXAMPLES
+.nf
+python3 \-m dev1.runner check \-\-config recon.toml
+python3 \-m dev1.runner run \-\-profile local
+python3 \-m dev1.runner report \-\-out-dir out/run-EXAMPLE
+.fi
+.SH MODULE COMMANDS
+For artifact normalization or analysis, see --help for the Python modules
+dev2.dev2 and dev4.dev4. For standalone report generation, see --help
+for dev5.merge. Consult the respective module READMEs for format details.

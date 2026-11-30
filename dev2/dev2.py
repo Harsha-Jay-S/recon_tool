@@ -1,0 +1,79 @@
+"""Normalize saved DNS discovery records from the Dev2 output contract."""
+import argparse
+import ipaddress
+import json
+from pathlib import Path
+import sys
+
+
+# Based on origin/dev2 at 8ab5676. The artifact path supports both its CLI
+# array and its Python entry point's {"results": [...]} representation.
+def normalize(rows, targets):
+    records = {}
+    notes = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"dev2 row {index} must be an object")
+        host, ips = row.get("host"), row.get("ips")
+        if not isinstance(host, str) or not host.rstrip(".") or not isinstance(ips, list):
+            raise ValueError(f"dev2 row {index} requires host and ips")
+        host = host.lower().rstrip(".")
+        if host not in targets:
+            raise ValueError(f"dev2 row {index} host is outside the approved inputs")
+        try:
+            if not all(isinstance(ip, str) for ip in ips):
+                raise ValueError
+            addresses = {str(ipaddress.IPv4Address(ip)) for ip in ips}
+        except ValueError as exc:
+            raise ValueError(f"dev2 row {index} contains an invalid IPv4 address") from exc
+        records.setdefault(host, set()).update(addresses)
+    result = []
+    for host, addresses in sorted(records.items()):
+        if addresses:
+            result.append({"host": host, "ips": sorted(addresses), "source_tool": "saved DNS results"})
+        else:
+            notes.append(f"{host}: unresolved")
+    return result, notes
+
+
+def run(targets, mode, scope_file, out, *, rows, notes=None, errors=None):
+    """Write DNS records for the caller's preflight-approved targets."""
+    try:
+        records, unresolved = normalize(rows, set(targets))
+        Path(out).write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        if errors is None:
+            print(f"dev2: {exc}", file=sys.stderr)
+        else:
+            errors.append(str(exc))
+        return 1
+    for note in unresolved:
+        print(f"dev2: {note}", file=sys.stderr)
+    if notes is not None:
+        notes.extend(unresolved)
+    return 0
+
+
+def main(argv=None):
+    from dev1.runner import preflight
+    from dev1.pipeline import load_rows
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--in", dest="input", required=True, type=Path)
+    parser.add_argument("--scope", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--mode", choices=("audit", "ctf"), required=True)
+    parser.add_argument("--artifact", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        targets, _, _ = preflight(args.input, args.scope, args.mode)
+        rows, _ = load_rows(args.artifact, dev2=True)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    return run(targets, args.mode, args.scope, args.out, rows=rows)
+
+
+if __name__ == "__main__":
+    if not __package__:
+        sys.path[0] = str(Path(__file__).resolve().parents[1])
+    sys.exit(main())
