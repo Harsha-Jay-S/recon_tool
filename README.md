@@ -76,3 +76,49 @@ service on an available port. It checks report contents and hashes,
 scope rejection, redaction, failed runs, and independent concurrent runs.
 
 Read the [manual](man/recon-tool.1) with `man -l man/recon-tool.1`.
+
+### Collection boundary, exclusions, and saved runs
+
+Use `--collection artifact` for offline processing or `--collection loopback`
+with `--health-port PORT` for the local HTTP check. The equivalent TOML
+keys are `collection` and `health_port`. Existing invocations with only
+`--health-port` still select loopback. Hostnames and addresses in artifacts
+are inventory data. The HTTP check uses the literal address 127.0.0.1.
+
+Point `exclude` in TOML or `--exclude` on the CLI at a newline-separated
+file of hosts, domains, and IPv4 ranges to reject explicitly. Exclusions
+take precedence over the allowlist. Dev2 records may include a direct
+`aliases` array. Include each alias in input and scope. Conflicting or
+chained alias mappings fail validation. A shared IP only joins to a host
+when that match is unambiguous.
+
+Every report contains deterministic `report.csv` and versioned
+`snapshot.json` alongside the JSON and Markdown reports. Compare snapshots
+on standard output without a config file:
+
+```sh
+python3 -m dev1.runner diff --baseline OLD/report/snapshot.json \
+  --candidate NEW/report/snapshot.json
+```
+
+For an interrupted or failed artifact run, correct the input and use
+`python3 -m dev1.runner run --resume RUN_ID` with the original settings.
+`RUN_ID` is the printed directory name under `out_dir`. A checkpoint
+reuses stages only when input, output, and referenced script hashes match.
+Completed reports stay immutable to resume. Start a new run to compare them.
+Use `--quiet` to suppress progress or `--verbose` to show stage activity
+on stderr. Machine-readable `check` and `diff` output stays on stdout.
+
+### Roadmap and release checks
+
+- **Short term:** Validate explicit collection settings and exclusion
+  precedence, keep artifact readers separate from normalizers and renderers,
+  and verify both config profiles and CLI output modes.
+- **Local scale and recovery:** Verify canonical identities, alias and
+  service deduplication, snapshot diffs, deterministic exports, and
+  checkpoint recovery. Stress independent runs and measure stage timings
+  before introducing parallelism inside an artifact run.
+- **Network boundary:** Keep loopback fault tests isolated and check
+  that timeouts and HTTP 429/503 produce actionable diagnostics.
+  External collectors, shared external connection pools, and adaptive
+  network rate control remain outside this workflow.

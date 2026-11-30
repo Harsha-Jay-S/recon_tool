@@ -10,6 +10,7 @@ import sys
 # array and its Python entry point's {"results": [...]} representation.
 def normalize(rows, targets):
     records = {}
+    aliases = {}
     notes = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -27,10 +28,28 @@ def normalize(rows, targets):
         except ValueError as exc:
             raise ValueError(f"dev2 row {index} contains an invalid IPv4 address") from exc
         records.setdefault(host, set()).update(addresses)
+        host_aliases = row.get("aliases", [])
+        if not isinstance(host_aliases, list) or not all(isinstance(alias, str) for alias in host_aliases):
+            raise ValueError(f"dev2 row {index} aliases must be an array of hostnames")
+        for alias in host_aliases:
+            alias = alias.lower().rstrip(".")
+            if alias not in targets:
+                raise ValueError(f"dev2 row {index} alias is outside the approved inputs")
+            if alias != host and aliases.setdefault(alias, host) != host:
+                raise ValueError(f"dev2 row {index} alias has multiple canonical hosts")
+    grouped = {}
+    for alias, host in aliases.items():
+        if host in aliases:
+            raise ValueError("dev2 aliases must point directly to a canonical host")
+        grouped.setdefault(host, []).append(alias)
+        records[host].update(records.pop(alias, ()))
     result = []
     for host, addresses in sorted(records.items()):
         if addresses:
-            result.append({"host": host, "ips": sorted(addresses), "source_tool": "saved DNS results"})
+            record = {"host": host, "ips": sorted(addresses), "source_tool": "saved DNS results"}
+            if host in grouped:
+                record["aliases"] = sorted(grouped[host])
+            result.append(record)
         else:
             notes.append(f"{host}: unresolved")
     return result, notes

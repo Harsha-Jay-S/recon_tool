@@ -3,7 +3,7 @@
 recon-tool \- validate and report on saved reconnaissance artifacts
 .SH SYNOPSIS
 .B python3 \-m dev1.runner
-.RI [ check | run | report ]
+.RI [ check | run | report | diff ]
 .RI [ options ]
 .SH DESCRIPTION
 The integrated workflow uses Python 3.11 or newer on Linux.
@@ -151,3 +151,39 @@ python3 \-m dev1.runner report \-\-out-dir out/run-EXAMPLE
 For artifact normalization or analysis, see --help for the Python modules
 dev2.dev2 and dev4.dev4. For standalone report generation, see --help
 for dev5.merge. Consult the respective module READMEs for format details.
+.SH SNAPSHOTS AND RESUME
+Each report also includes report.csv and snapshot.json. Snapshots use
+versioned host, address, service, alias and endpoint identities.
+.TP
+.BR diff " \-\-baseline OLD \-\-candidate NEW"
+Print the added, removed and changed entities as JSON. OLD and NEW are
+snapshot.json files. This command runs without TOML.
+.TP
+.BI \-\-resume " RUN_ID"
+Continue an incomplete artifact run in out_dir. The runner reuses a stage
+when its input, output, and referenced script hashes match. Use the
+original configuration. Completed runs retain their snapshots.
+.SH COLLECTION AND OUTPUT OPTIONS
+.TP
+.BI \-\-collection " artifact|loopback"
+Select local artifact processing or a single loopback health check.
+TOML accepts the same values in collection. A loopback check requires
+health_port. Existing health_port-only configurations still select loopback.
+.TP
+.BI \-\-exclude " PATH"
+Read explicit excluded hostnames, domains and IPv4 ranges, one per line.
+The corresponding TOML key is exclude. Exclusions take precedence over
+allowlist matches.
+.TP
+.B \-\-quiet
+Suppress progress output. Result data for check and diff and error
+messages remain available.
+.TP
+.B \-\-verbose
+Log per-stage processing or checkpoint reuse to standard error.
+.PP
+Dev2 rows may declare an optional array of direct aliases. Include each
+alias in the target list and scope. Stage errors use a stable diagnostic
+code in failure.json, including NETWORK_TIMEOUT, LOOPBACK_UNREACHABLE,
+HTTP_THROTTLED, HTTP_STATUS, PERMISSION_DENIED, FILE_IO, INVALID_ARTIFACT,
+and REPORT_FAILED.
