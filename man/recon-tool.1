@@ -58,9 +58,9 @@ Audit imports require empty Dev3 dirs arrays.
 Set the input directory required by check and run.
 .TP
 .BI \-\-health-port " PORT"
-Enable one HTTP GET to 127.0.0.1:PORT/. Use ports 1 through 65535 and
-include 127.0.0.1 in input and scope. The request uses a three-second socket
-timeout and requires a 2xx response.
+Enable a fixed HTTP GET to 127.0.0.1:PORT/. Use ports 1 through 65535 and
+include 127.0.0.1 in input and scope. Requests use a three-second socket
+timeout and require a 2xx response. Redirects are rejected.
 .TP
 .BR \-h ", " \-\-help
 Display command and option help.
@@ -166,7 +166,7 @@ original configuration. Completed runs retain their snapshots.
 .SH COLLECTION AND OUTPUT OPTIONS
 .TP
 .BI \-\-collection " artifact|loopback"
-Select local artifact processing or a single loopback health check.
+Select local artifact processing or a fixed loopback health check.
 TOML accepts the same values in collection. A loopback check requires
 health_port. Existing health_port-only configurations still select loopback.
 .TP
@@ -187,3 +187,27 @@ alias in the target list and scope. Stage errors use a stable diagnostic
 code in failure.json, including NETWORK_TIMEOUT, LOOPBACK_UNREACHABLE,
 HTTP_THROTTLED, HTTP_STATUS, PERMISSION_DENIED, FILE_IO, INVALID_ARTIFACT,
 and REPORT_FAILED.
+
+.SH COLLECTOR FORMATS AND RECOVERY
+Each stage accepts its JSON array or JSONL with one object per line.
+Provide one format per stage. The artifact size limit is 16 MiB.
+Supplied JavaScript files are capped at 2 MiB and service banners at 4096
+bytes. The optional Dev3 banner_base64 input is decoded to sanitized text.
+.TP
+.BI \-\-health-retries " 0|1|2"
+Set the number of loopback retries after timeouts or HTTP 429/503.
+The default is two. The TOML key is health_retries. The policy uses
+bounded jitter and honors Retry-After up to five seconds.
+.TP
+.B \-\-stream-targets
+Use with check to validate a target file incrementally. Output counts
+include duplicate entries and the command sends zero network requests.
+Normal runs retain the 1024 distinct target limit and IPv4 IP schema.
+.TP
+.B \-\-strict-hash
+Include parser implementation hashes in the checkpoint stage signature.
+The stage contract version and artifact integrity hashes apply in all modes.
+.PP
+SIGINT and SIGTERM finish the current local stage, then return 130 or 143,
+respectively. Resume an incomplete artifact run by passing its run ID.
+Version-1 checkpoints require a fresh run. Snapshot versioning is separate.

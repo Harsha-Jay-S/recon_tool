@@ -1,4 +1,6 @@
 """Shared validation for imported Dev3 service fields."""
+import base64
+import binascii
 import ipaddress
 
 
@@ -13,6 +15,32 @@ def ipv4(value):
         )
     except ValueError:
         return False
+
+
+BANNER_LIMIT = 4096
+
+
+def normalize_banner(record):
+    """Decode explicitly encoded bytes without leaking control characters."""
+    if "banner_base64" not in record:
+        banner = record.get("banner")
+        if isinstance(banner, str) and len(banner.encode("utf-8")) > BANNER_LIMIT:
+            raise ValueError("banner exceeds 4096 bytes")
+        return record
+    encoded = record["banner_base64"]
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((BANNER_LIMIT + 2) // 3):
+        raise ValueError("invalid or oversized banner_base64")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("invalid banner_base64") from exc
+    if len(data) > BANNER_LIMIT:
+        raise ValueError("banner exceeds 4096 bytes")
+    normalized = dict(record)
+    normalized.pop("banner_base64")
+    normalized["banner"] = "".join(char if char.isprintable() else " "
+                                   for char in data.decode("utf-8", errors="replace"))
+    return normalized
 
 
 def invalid_service_field(record, *, mode=None):

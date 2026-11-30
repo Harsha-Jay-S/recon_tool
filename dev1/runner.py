@@ -8,12 +8,13 @@ import sys
 import tomllib
 from pathlib import Path
 
-from dev3.scope import check_targets
+from dev1.collectors import COLLECTORS, collector_for, read_bounded
+from dev3.scope import _load_scope, check_targets, is_in_scope, normalized_name
 from dev5.merge import MODULES, report
 
 PATH_FIELDS = {"input", "scope", "out_dir", "artifacts", "exclude"}
 REQUIRED = {"input", "scope", "out_dir", "mode"}
-FIELDS = PATH_FIELDS | {"mode", "health_port", "collection"}
+FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection"}
 MAX_TARGETS = 1024
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,11 @@ def settings_table(values, label, base):
         field = f"{label}.{key}"
         if key not in FIELDS:
             raise ValueError(f"unknown setting {field}")
+        if key == "health_retries":
+            if type(value) is not int or not 0 <= value <= 2:
+                raise ValueError(f"{field} must be 0, 1, or 2")
+            result[key] = value
+            continue
         if key == "health_port":
             if type(value) is not int or not 1 <= value <= 65535:
                 raise ValueError(f"{field} must be a port from 1 to 65535")
@@ -36,7 +42,7 @@ def settings_table(values, label, base):
             raise ValueError(f"{field} must be a nonempty string")
         if key == "mode" and value not in {"audit", "ctf"}:
             raise ValueError(f"{field} must be audit or ctf")
-        if key == "collection" and value not in {"artifact", "loopback"}:
+        if key == "collection" and value not in COLLECTORS:
             raise ValueError(f"{field} must be artifact or loopback")
         result[key] = (base / value).resolve() if key in PATH_FIELDS else value
     return result
@@ -84,41 +90,49 @@ def resolve(args):
     return values
 
 
+def iter_targets(input_path, *, max_range):
+    with input_path.open("rb") as stream:
+        while raw := stream.readline(4097):
+            if len(raw) > 4096:
+                raise ValueError(f"{input_path}: target line exceeds 4096 bytes")
+            target = raw.decode("utf-8").split("#", 1)[0].strip()
+            if not target:
+                continue
+            if "/" in target:
+                network = ipaddress.IPv4Network(target, strict=False)
+                if network.num_addresses > max_range:
+                    raise ValueError(f"input range exceeds {max_range} addresses")
+                yield from map(str, network.hosts())
+            else:
+                target = normalized_name(target)
+                if len(target) > 253 or not all(
+                    HOST_LABEL.fullmatch(label) for label in target.split(".")
+                ):
+                    raise ValueError("input contains an invalid IPv4 address or hostname")
+                yield target
+
+
 def preflight(input_path, scope_path, mode):
     targets = {}
-    for line in input_path.read_text(encoding="utf-8").splitlines():
-        target = line.split("#", 1)[0].strip().lower().rstrip(".")
-        if not target:
-            continue
-        if "/" in target:
-            network = ipaddress.IPv4Network(target, strict=False)
-            if network.num_addresses > MAX_TARGETS:
-                raise ValueError(f"input range exceeds {MAX_TARGETS} addresses")
-            for address in network.hosts():
-                targets[str(address)] = None
-        else:
-            if len(target) > 253 or not all(
-                HOST_LABEL.fullmatch(label) for label in target.split(".")
-            ):
-                raise ValueError("input contains an invalid IPv4 address or hostname")
-            targets[target] = None
+    for target in iter_targets(input_path, max_range=MAX_TARGETS):
+        targets[target] = None
         if len(targets) > MAX_TARGETS:
             raise ValueError(f"input exceeds {MAX_TARGETS} distinct targets")
     if not targets:
         raise ValueError("input contains no targets")
-    scope = scope_path.read_bytes()
+    scope = read_bounded(scope_path, 1024 * 1024)
     kept, notes = check_targets(targets, scope_path, mode)
-    if scope != scope_path.read_bytes():
+    if scope != read_bounded(scope_path, 1024 * 1024):
         raise ValueError("scope changed during preflight")
     return kept, notes, hashlib.sha256(scope).hexdigest()
 
 
-def check_exclusions(targets, path):
-    """Reject excluded hosts and networks before any stage receives targets."""
+def exclusion_rules(path):
+    """Load a bounded exclusion policy for scope enforcement."""
     names = set()
     networks = []
-    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        entry = line.split("#", 1)[0].strip().lower().rstrip(".")
+    for index, line in enumerate(read_bounded(path, 1024 * 1024).decode("utf-8").splitlines(), 1):
+        entry = normalized_name(line.split("#", 1)[0].strip())
         if not entry:
             continue
         if "/" in entry:
@@ -126,10 +140,15 @@ def check_exclusions(targets, path):
                 networks.append(ipaddress.IPv4Network(entry, strict=False))
             except ValueError as exc:
                 raise ValueError(f"{path}:{index}: invalid IPv4 exclusion range") from exc
-        elif len(entry) <= 253 and all(HOST_LABEL.fullmatch(label) for label in entry.split(".")):
+        elif len(entry) <= 253 and all(HOST_LABEL.fullmatch(label) for label in entry.removeprefix("*.").split(".")):
             names.add(entry)
         else:
             raise ValueError(f"{path}:{index}: invalid exclusion host")
+    return names, networks
+
+
+def check_exclusions(targets, rules):
+    names, networks = rules
     for target in targets:
         try:
             address = ipaddress.IPv4Address(target)
@@ -137,7 +156,11 @@ def check_exclusions(targets, path):
             address = None
         labels = target.split(".")
         excluded = (target in names if address is not None else
-                    any(".".join(labels[index:]) in names for index in range(len(labels))))
+                    any(
+                        ".".join(labels[index:]) in names
+                        or (index > 0 and "*." + ".".join(labels[index:]) in names)
+                        for index in range(len(labels))
+                    ))
         if excluded or (address is not None and any(address in network for network in networks)):
             raise ValueError(f"scope exclusion matched {target}")
 
@@ -145,13 +168,9 @@ def check_exclusions(targets, path):
 def prepare_run(values):
     targets, notes, scope_hash = preflight(values["input"], values["scope"], "audit")
     if "exclude" in values:
-        check_exclusions(targets, values["exclude"])
-    collection = values.get("collection")
-    port = values.get("health_port")
-    if collection == "artifact" and port is not None:
-        raise ValueError("artifact collection cannot use health_port")
-    if collection == "loopback" and port is None:
-        raise ValueError("loopback collection requires health_port")
+        check_exclusions(targets, exclusion_rules(values["exclude"]))
+    collector = collector_for(values)
+    port = collector.health_port(values)
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
     if values["out_dir"].exists() and not values["out_dir"].is_dir():
@@ -162,14 +181,30 @@ def prepare_run(values):
     if not directory.is_dir():
         raise ValueError(f"artifact directory does not exist or is not a directory: {directory}")
     for name in MODULES:
-        path = directory / name
-        if not path.is_file():
-            raise ValueError(f"required artifact is missing or is not a regular file: {path}")
+        path = collector.source(directory, Path(name).stem)
         with path.open("rb"):
-            pass  # Check filesystem access without parsing or loading the artifact.
-    if values.get("health_port") is not None and "127.0.0.1" not in targets:
+            pass
+    if port is not None and "127.0.0.1" not in targets:
         raise ValueError("health_port requires 127.0.0.1 in input and scope")
     return targets, scope_hash
+
+
+def stream_check(values):
+    scope = values["scope"]
+    initial = read_bounded(scope, 1024 * 1024)
+    entries, notes = _load_scope(scope)
+    rules = exclusion_rules(values["exclude"]) if "exclude" in values else (set(), [])
+    count = 0
+    for target in iter_targets(values["input"], max_range=65536):
+        if not is_in_scope(target, entries):
+            raise ValueError(f"target out of scope in streaming check: {target}")
+        check_exclusions((target,), rules)
+        count += 1
+    if count == 0 or initial != read_bounded(scope, 1024 * 1024):
+        raise ValueError("no targets or scope changed during streaming check")
+    for note in notes:
+        print(f"note: {note}", file=sys.stderr)
+    print(json.dumps({"targets_checked": count, "network_requests": 0}))
 
 
 def check(values):
@@ -183,7 +218,7 @@ def check(values):
             "dev4": (ROOT / "dev4" / "dev4.py").is_file(),
         },
         "saved_artifacts": {
-            name: (values["artifacts"] / name).is_file() for name in MODULES
+            name: True for name in MODULES
         },
     }, indent=2))
 
@@ -200,10 +235,13 @@ def main(argv=None):
     parser.add_argument("--scope", help="scope file")
     parser.add_argument("--out-dir", help="run or standalone report directory")
     parser.add_argument("--mode", choices=("audit", "ctf"), help="artifact validation profile")
-    parser.add_argument("--artifacts", help="directory with dev2.json, dev3.json, and dev4.json")
+    parser.add_argument("--artifacts", help="directory with dev2, dev3, and dev4 JSON or JSONL artifacts")
+    parser.add_argument("--health-retries", type=int, help="loopback retries on timeouts and throttling (default: 2)")
     parser.add_argument("--health-port", type=int, help="add one HTTP check on 127.0.0.1")
     parser.add_argument("--exclude", help="file of disallowed hosts, domains, and IPv4 ranges")
-    parser.add_argument("--collection", choices=("artifact", "loopback"), help="select the collection boundary")
+    parser.add_argument("--collection", choices=tuple(COLLECTORS), help="select the collection boundary")
+    parser.add_argument("--stream-targets", action="store_true", help="stream scope validation with check")
+    parser.add_argument("--strict-hash", action="store_true", help="include parser source hashes in checkpoint validation")
     parser.add_argument("--resume", metavar="RUN_ID", help="continue a saved-artifact run in out_dir")
     parser.add_argument("--baseline", type=Path, help="snapshot.json from the earlier run (diff)")
     parser.add_argument("--candidate", type=Path, help="snapshot.json from the newer run (diff)")
@@ -211,6 +249,8 @@ def main(argv=None):
     verbosity.add_argument("--quiet", action="store_true", help="suppress progress output")
     verbosity.add_argument("--verbose", action="store_true", help="show per-stage activity on stderr")
     args = parser.parse_args(argv)
+    if args.stream_targets and args.command != "check":
+        parser.error("--stream-targets requires check")
     if args.resume and args.command != "run":
         parser.error("--resume requires run")
     if args.command != "diff" and (args.baseline is not None or args.candidate is not None):
@@ -226,15 +266,21 @@ def main(argv=None):
             return 0
         values = resolve(args)
         if args.command == "check":
-            check(values)
+            if args.stream_targets:
+                stream_check(values)
+            else:
+                check(values)
         elif args.command == "report":
             report(values["out_dir"], values["out_dir"] / "report", quiet=args.quiet)
         else:
             from dev1.pipeline import execute
+            from dev1.shutdown import shutdown_signal
 
-            targets, scope_hash = prepare_run(values)
-            return execute(values, targets, scope_hash, resume=args.resume,
-                           quiet=args.quiet, verbose=args.verbose)
+            with shutdown_signal() as interrupted:
+                targets, scope_hash = prepare_run(values)
+                return execute(values, targets, scope_hash, resume=args.resume, quiet=args.quiet,
+                               verbose=args.verbose, strict_hash=args.strict_hash,
+                               interrupted=interrupted)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     return 0

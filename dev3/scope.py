@@ -7,6 +7,10 @@ import ipaddress
 import sys
 
 
+def normalized_name(value):
+    return value.rstrip(".").encode("idna").decode("ascii").lower()
+
+
 def _load_scope(scope_file):
     """Parse one host/domain/IPv4-CIDR per line; '#' starts a comment (inline ok).
 
@@ -101,8 +105,15 @@ def is_in_scope(target, scope_entries):
                 return True
             continue
         # Hostname: exact match or subdomain-of-domain counts.
-        t = target.lower().rstrip(".")
-        e = entry.lower().rstrip(".")
+        t = normalized_name(target)
+        try:
+            e = normalized_name(entry)
+        except UnicodeError:
+            continue
+        if e.startswith("*."):
+            if t.endswith(e[1:]):
+                return True
+            continue
         if t == e or t.endswith("." + e):
             return True
     return False

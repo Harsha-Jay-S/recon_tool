@@ -49,7 +49,7 @@ class RoadmapTest(unittest.TestCase):
         self.save("dev2.json", [])
         scope = self.root / "scope.txt"
         original = scope.read_text()
-        scope.write_text(original + "# new scope revision\n")
+        scope.write_text(original + "another.example.test\n")
         rejected = self.invoke("--resume", run.name)
         self.assertEqual(rejected.returncode, 2)
         self.assertIn("settings differ", rejected.stderr)

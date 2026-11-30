@@ -60,7 +60,9 @@ Each run prints its unique output directory. A successful run writes three
 module JSON files and a `report/` bundle with `report.json`, `report.md`,
 and `run-meta.json`. To add a real loopback HTTP health check, explicitly
 include `127.0.0.1` in input and scope and pass `--health-port PORT`. The
-check requests `/` once and requires a successful HTTP response.
+check requests `/` and requires a 2xx response. It retries timeouts and HTTP
+429/503 at most twice, with jitter and a five-second ceiling on retry waits.
+Use `--health-retries 0` for a single request. Redirects end the check.
 Exit code 0 indicates completion, 2 indicates invalid preflight settings
 or targets, and 1 indicates a required stage failed. Stage failures
 leave a `failure.json` in the printed run directory.
@@ -120,5 +122,29 @@ on stderr. Machine-readable `check` and `diff` output stays on stdout.
   before introducing parallelism inside an artifact run.
 - **Network boundary:** Keep loopback fault tests isolated and check
   that timeouts and HTTP 429/503 produce actionable diagnostics.
-  External collectors, shared external connection pools, and adaptive
-  network rate control remain outside this workflow.
+  Loopback uses a fixed endpoint and bounded retry policy. External
+  collection and generalized network pooling remain outside this workflow.
+
+### Local collector formats and recovery
+
+The collector registry selects the saved-artifact reader or the fixed loopback
+health check. Each stage accepts a JSON array or JSONL file with one object
+per line. Supply one format per stage. Artifact files are capped at 16 MiB,
+JavaScript inputs at 2 MiB, and service banners at 4096 bytes. Dev3 fixtures
+can represent binary banners with `banner_base64`. The normalized output
+replaces invalid UTF-8 and control characters in those banners. Markdown
+renders aggregate statistics, and CSV escapes spreadsheet formula prefixes.
+
+Scope and exclusions accept IDN names and wildcard domains. An entry
+`*.example.test` matches subdomains of `example.test`. For large local
+inventories, run `check --stream-targets` to count scoped target entries
+without retaining them or using the network. Normal artifact runs still
+cap distinct targets at 1024 and use IPv4 in their IP schema.
+
+On SIGINT or SIGTERM, the runner finishes the current local stage, saves
+its checkpoint, and exits with 130 or 143. A resumed stage checks its
+contract version, normalized scope and effective run settings, and input
+and output hashes. `--strict-hash` also includes parser implementation
+hashes. Referenced JavaScript file hashes always protect input integrity.
+Version-1 checkpoints require a fresh run. Completed report snapshots
+remain compatible.

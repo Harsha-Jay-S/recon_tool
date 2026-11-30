@@ -4,6 +4,9 @@ from pathlib import Path
 import re
 from urllib.parse import unquote_plus, urlsplit
 
+from dev1.collectors import read_bounded
+from dev3.scope import normalized_name
+
 PATH_LITERAL = re.compile(r"""['"`](?P<url>/(?!/)[^\s'"`<>]+)['"`]""")
 SECRET_ASSIGNMENT = re.compile(
     r"""(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password)['"]?\s*[:=]\s*['"][^'"]+"""
@@ -16,7 +19,7 @@ def summarize_url(raw, host):
         return None, set()
     try:
         url = urlsplit(raw)
-        same_host = url.hostname and url.hostname.lower().rstrip(".") == host
+        same_host = url.hostname and normalized_name(url.hostname) == host
     except ValueError:
         raise ValueError("invalid URL in endpoint artifact") from None
     if url.netloc or url.scheme:
@@ -36,7 +39,7 @@ def analyze(rows, directory, targets, hashes=None):
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or not isinstance(row.get("host"), str):
             raise ValueError(f"dev4 row {index} requires a host")
-        host = row["host"].lower().rstrip(".")
+        host = normalized_name(row["host"])
         if host not in targets:
             raise ValueError(f"dev4 row {index} host is outside the approved inputs")
         record = records.setdefault(host, {
@@ -57,7 +60,7 @@ def analyze(rows, directory, targets, hashes=None):
                 if Path(value).is_absolute() or not path.is_relative_to(directory) or not path.is_file():
                     raise ValueError(f"dev4 row {index} references an invalid script file")
                 try:
-                    raw_script = path.read_bytes()
+                    raw_script = read_bounded(path, 2 * 1024 * 1024)
                     script = raw_script.decode("utf-8")
                     if hashes is not None:
                         key = f"script:{path.relative_to(directory).as_posix()}"

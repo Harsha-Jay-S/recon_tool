@@ -9,6 +9,8 @@ import sys
 # Based on origin/dev2 at 8ab5676. The artifact path supports both its CLI
 # array and its Python entry point's {"results": [...]} representation.
 def normalize(rows, targets):
+    from dev3.scope import normalized_name
+
     records = {}
     aliases = {}
     notes = []
@@ -18,7 +20,7 @@ def normalize(rows, targets):
         host, ips = row.get("host"), row.get("ips")
         if not isinstance(host, str) or not host.rstrip(".") or not isinstance(ips, list):
             raise ValueError(f"dev2 row {index} requires host and ips")
-        host = host.lower().rstrip(".")
+        host = normalized_name(host)
         if host not in targets:
             raise ValueError(f"dev2 row {index} host is outside the approved inputs")
         try:
@@ -32,7 +34,7 @@ def normalize(rows, targets):
         if not isinstance(host_aliases, list) or not all(isinstance(alias, str) for alias in host_aliases):
             raise ValueError(f"dev2 row {index} aliases must be an array of hostnames")
         for alias in host_aliases:
-            alias = alias.lower().rstrip(".")
+            alias = normalized_name(alias)
             if alias not in targets:
                 raise ValueError(f"dev2 row {index} alias is outside the approved inputs")
             if alias != host and aliases.setdefault(alias, host) != host:
