@@ -24,13 +24,13 @@ HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def settings_table(values, label, base):
+def settings_table(values, label, base, *, tool=False):
     if not isinstance(values, dict):
         raise ValueError(f"{label} must be a table")
     result = {}
     for key, value in values.items():
         field = f"{label}.{key}"
-        if key not in FIELDS:
+        if key not in FIELDS and not (tool and key == "read_retries"):
             raise ValueError(f"unknown setting {field}")
         if key == "max_targets":
             if type(value) is not int or not 1 <= value <= 1_000_000:
@@ -42,7 +42,7 @@ def settings_table(values, label, base):
                 raise ValueError(f"{field} must be between 1 and 8")
             result[key] = value
             continue
-        if key == "health_retries":
+        if key in ("health_retries", "read_retries"):
             if type(value) is not int or not 0 <= value <= 2:
                 raise ValueError(f"{field} must be 0, 1, or 2")
             result[key] = value
@@ -88,9 +88,9 @@ def stage_settings(raw, base):
                 raise ValueError(f"unknown tool {section}")
             if not isinstance(tool_config, dict):
                 raise ValueError(f"{section} must be a table")
-            for key in tool_config.keys() - {"output_format"}:
+            for key in tool_config.keys() - {"output_format", "read_retries"}:
                 raise ValueError(f"unknown setting {section}.{key}")
-            settings["tools"][tool] = settings_table(tool_config, section, base)
+            settings["tools"][tool] = settings_table(tool_config, section, base, tool=True)
         stages[name] = settings
     return stages
 
@@ -239,7 +239,7 @@ def check_exclusions(targets, rules):
             raise ValueError(f"scope exclusion matched {target}")
 
 
-def prepare_run(values):
+def prepare_run(values, *, check_readable=False):
     targets, notes, scope_hash = preflight(values["input"], values["scope"], "audit",
                                            max_targets=values.get("max_targets", MAX_TARGETS))
     if "exclude" in values:
@@ -255,13 +255,17 @@ def prepare_run(values):
         raise ValueError("set artifacts or pass --artifacts")
     if not directory.is_dir():
         raise ValueError(f"artifact directory does not exist or is not a directory: {directory}")
+    available = {}
     for stage in STAGE_FILES:
-        for path in collector.sources(directory, stage):
-            with path.open("rb"):
-                pass
+        sources = collector.sources(directory, stage)
+        available[stage] = bool(sources)
+        if check_readable:
+            for path in sources:
+                with path.open("rb"):
+                    pass
     if port is not None and "127.0.0.1" not in targets:
         raise ValueError("health_port requires 127.0.0.1 in input and scope")
-    return targets, scope_hash
+    return targets, scope_hash, available
 
 
 def stream_check(values):
@@ -283,7 +287,7 @@ def stream_check(values):
 
 
 def check(values):
-    kept, _ = prepare_run(values)
+    kept, _, available = prepare_run(values, check_readable=True)
     print(json.dumps({
         **{key: str(value) if not isinstance(value, dict) else value
            for key, value in values.items() if key != "format_candidates"},
@@ -293,9 +297,7 @@ def check(values):
             "active_recon": (ROOT / "dev3" / "artifacts.py").is_file(),
             "api_analysis": (ROOT / "dev4" / "dev4.py").is_file(),
         },
-        "saved_artifacts": {
-            stage: True for stage in STAGE_FILES
-        },
+        "saved_artifacts": available,
     }, indent=2))
 
 
@@ -406,7 +408,7 @@ def main(argv=None, *, prog=None):
             from dev1.shutdown import shutdown_signal
 
             with shutdown_signal() as interrupted:
-                targets, scope_hash = prepare_run(values)
+                targets, scope_hash, _ = prepare_run(values)
                 return execute(values, targets, scope_hash, resume=args.resume, quiet=args.quiet,
                                verbose=args.verbose, strict_hash=args.strict_hash,
                                output_format=output_format, format_warnings=format_warnings,

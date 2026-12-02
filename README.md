@@ -34,7 +34,7 @@ Set up your config and saved exports as shown below. Use audit for routine revie
 
 ```sh
 recon --audit scope.txt
-recon --ctf scope.txt
+recon --ctf scope.txt --profile ctf
 ```
 
 | Mode | When to use it |
@@ -44,7 +44,10 @@ recon --ctf scope.txt
 
 Both modes read your targets, scope, and exclusions first. They then import DNS and service records and analyze saved URLs and scripts. The tool joins the findings and writes reports and a snapshot under `out_dir`.
 
-Both shortcuts process saved data. Neither starts a live scan. Use `recon check` to validate inputs or `recon diff` to compare finished runs.
+Both shortcuts process saved data. Neither starts a live scan.
+The `ctf` profile defaults to text reports and tool summaries. Stage and tool overrides still apply.
+`--ctf` sets mode and scope for one run. `--profile ctf` loads the named settings.
+Use `--overwrite` with `report` or `merge` to replace report files. None of these commands edits the config. Use `recon check` to validate inputs or `recon diff` to compare finished runs.
 
 ## Run your own exports
 
@@ -63,7 +66,11 @@ recon run --config recon.toml --profile local
 | Active recon results | `active-results.json` or `active-results.jsonl`, `nmap.xml`, `httpx.jsonl` |
 | API and JavaScript analysis | `api-findings.json` or `api-findings.jsonl` |
 
-Supply at least one file per stage. Use an empty JSON array when a stage has no results.
+Supply at least one passive and one active results file. Use an empty JSON array for a required stage with no results.
+The API export is optional. Supply URLs or scripts whenever you have them.
+Without an API export, recon checks the saved service results.
+It marks API coverage unavailable if HTTP was observed, and not applicable to the supplied data otherwise.
+The reason appears in the run manifest. Invalid or out-of-scope API exports still fail.
 You can combine tool exports with the stage file. Choose one JSON or JSONL file per stage.
 Older input names still work, including `dns-results.json`, `services.json`, and `endpoints.json`.
 The numbered `dev2.json` through `dev4.json` names still work too.
@@ -161,6 +168,11 @@ Use the same sections under `stages.passive_recon` or `stages.api_analysis`.
 Use the tool's name as the final section, such as `httpx`, `subfinder`, or
 `api-findings` for the combined API input. Stage worker counts override the
 mode default. An explicit `--import-workers N` sets the count for every stage.
+
+Set `read_retries = 1` in a tool section to retry one temporary export read error.
+The default is 0, and the maximum is 2. Recon records the number of attempts by filename.
+It does not retry missing files, permission errors, or invalid data.
+Loopback HTTP retries use `--health-retries` instead.
 
 ## Read reports and compare runs
 

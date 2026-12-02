@@ -21,3 +21,10 @@ STAGE_LABELS = {
     "api_analysis": "API and JavaScript analysis",
     "report": "Reporting",
 }
+
+
+def tool_name(stage, source):
+    stem = source.stem
+    if stem in (LEGACY_FILES[stage].removesuffix(".json"), INPUT_ALIASES[stage]):
+        return STAGE_FILES[stage].removesuffix(".json")
+    return stem

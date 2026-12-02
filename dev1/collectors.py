@@ -1,9 +1,11 @@
 """Local collector contracts and bounded JSON/JSONL imports."""
 from concurrent.futures import ThreadPoolExecutor
+import errno
 from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Protocol
+from time import sleep
 from functools import partial
 
 from dev1 import importers
@@ -63,15 +65,20 @@ class ArtifactCollector:
                      Path(LEGACY_FILES[stage]).stem)
         canonical = [directory / f"{name}.{extension}" for name in filenames
                      for extension in ("json", "jsonl")]
-        paths = [path for path in canonical if path.is_file()]
-        if len(paths) > 1:
+        sources = [path for path in canonical if path.exists() or path.is_symlink()]
+        if len(sources) > 1:
             raise ValueError(f"{directory}: provide one JSON or JSONL file for {filenames[0]}")
-        paths.extend(directory / name for name in FORMATS.get(stage, ()) if (directory / name).is_file())
-        if not paths:
+        sources.extend(path for name in FORMATS.get(stage, ())
+                       if (path := directory / name).exists() or path.is_symlink())
+        if not sources and stage != "api_analysis":
             raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]}")
-        for path in paths:
+        paths = []
+        for path in sources:
             if not path.resolve().is_relative_to(directory.resolve()):
                 raise ValueError(f"{path}: artifact is outside the configured directory")
+            if not path.is_file():
+                raise ValueError(f"{path}: artifact is not a regular file")
+            paths.append(path)
         if sum(path.stat().st_size for path in paths) > ARTIFACT_LIMIT:
             raise ValueError(f"{STAGE_LABELS[stage]} artifacts exceed the {ARTIFACT_LIMIT}-byte stage limit")
         return tuple(paths)
@@ -102,13 +109,37 @@ class LoopbackCollector(ArtifactCollector):
 COLLECTORS: dict[str, Collector] = {"artifact": ArtifactCollector(), "loopback": LoopbackCollector()}
 
 
-def import_sources(collector, sources, *, workers, wrapped):
-    """Read independent saved exports and deliver results in source order."""
-    collect = partial(collector.collect, dev2=wrapped)
+TEMPORARY_READ_ERRORS = {errno.EAGAIN, errno.EINTR, errno.ETIMEDOUT, errno.ESTALE}
+
+
+def import_sources(collector, sources, *, workers, wrapped, retries=None, attempts=None):
+    """Read independent saved exports and return results in source order."""
+    limits = retries or {}
+
+    def collect(path):
+        budget = limits.get(path, 0)
+        for attempt in range(1, budget + 2):
+            try:
+                return collector.collect(path, dev2=wrapped), None, attempt
+            except OSError as exc:
+                temporary = isinstance(exc, TimeoutError) or exc.errno in TEMPORARY_READ_ERRORS
+                if not temporary or attempt > budget:
+                    return None, exc, attempt
+                sleep(0.05 * attempt)
+            except (ValueError, RuntimeError) as exc:
+                return None, exc, attempt
+
     if workers == 1 or len(sources) < 2:
-        return list(map(collect, sources))
-    with ThreadPoolExecutor(max_workers=min(workers, len(sources))) as pool:
-        return list(pool.map(collect, sources))
+        results = list(map(collect, sources))
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(sources))) as pool:
+            results = list(pool.map(collect, sources))
+    if attempts is not None:
+        attempts.update((path.name, count) for path, (_, _, count) in zip(sources, results))
+    for _, error, _ in results:
+        if error is not None:
+            raise error
+    return [result for result, _, _ in results]
 
 
 def collector_for(values):

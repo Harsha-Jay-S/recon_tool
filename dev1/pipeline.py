@@ -12,7 +12,7 @@ from time import perf_counter
 
 from dev1.collectors import collector_for, import_sources, load_rows
 from dev1.checkpoint import copy_verified_output, digest, policy_hash, reusable, run_state, write_json
-from dev1.stages import INPUT_ALIASES, LEGACY_FILES, STAGE_FILES, STAGE_LABELS
+from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS, tool_name
 from dev1.output_settings import TOOL_EXTENSIONS, choose_format
 from dev1.loopback import LoopbackError, health_status
 from dev2.dev2 import normalize
@@ -114,6 +114,8 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
     stage_seconds = {}
     status = dict.fromkeys((*STAGE_FILES, "report"), "pending")
     hashes = {}
+    import_attempts = {}
+    api_coverage = None
     tool_outputs = {}
     workers = values.get("import_workers", 4 if mode == "ctf" else 2)
     workers_by_stage = values.get("stage_import_workers", dict.fromkeys(STAGE_FILES, workers))
@@ -139,7 +141,31 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             name = STAGE_FILES[stage]
             output = run_dir / name
             sources = collector.sources(directory, stage)
-            imports = import_sources(collector, sources, workers=workers_by_stage[stage], wrapped=wrapped)
+            if not sources and stage == "api_analysis":
+                active_records = json.loads((run_dir / STAGE_FILES["active_recon"]).read_bytes())
+                if any(record["http"] is not None for record in active_records):
+                    reason = "Saved HTTP observations exist, but no API export was supplied."
+                    coverage_status = "unavailable"
+                    print(f"warning: API coverage unavailable. {reason}", file=sys.stderr)
+                else:
+                    reason = "No HTTP observations or API export were supplied."
+                    coverage_status = "not_applicable"
+                    if not quiet:
+                        print(f"note: API analysis is not applicable to the supplied data. {reason}", file=sys.stderr)
+                api_coverage = {"status": coverage_status, "reason": reason}
+                status[stage] = coverage_status
+                notes.append(reason)
+                write_json(output, [])
+                state["stages"].pop(stage, None)
+                write_json(path, state)
+                stage_seconds[stage] = round(perf_counter() - start, 6)
+                continue
+            stage_config = stages.get(stage, {})
+            tool_options = stage_config.get("tools", {})
+            retries = {source: tool_options.get(tool_name(stage, source), {}).get("read_retries", 0)
+                       for source in sources}
+            imports = import_sources(collector, sources, workers=workers_by_stage[stage], wrapped=wrapped,
+                                     retries=retries, attempts=import_attempts)
             rows = []
             source_fingerprints = []
             for source, (observed, fingerprint) in zip(sources, imports):
@@ -164,16 +190,13 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
                          "dependencies": dependencies, "notes": stage_notes, "contract": signature}
                 state["stages"][stage] = saved
                 write_json(path, state)
-            stage_config = stages.get(stage, {})
             stems = Counter(source.stem for source in sources)
             for source, (observed, fingerprint) in zip(sources, imports):
-                stem = source.stem
-                if stem in (Path(LEGACY_FILES[stage]).stem, INPUT_ALIASES[stage]):
-                    stem = Path(STAGE_FILES[stage]).stem
+                stem = tool_name(stage, source)
                 context = f"stages.{stage}"
                 tool_format = choose_format(
                     [(f"{context}.tools.{stem}.output_format",
-                      stage_config.get("tools", {}).get(stem, {}).get("output_format")),
+                      tool_options.get(stem, {}).get("output_format")),
                      (f"{context}.output_format", stage_config.get("output_format")),
                      *default_tool_formats],
                     TOOL_EXTENSIONS, warnings=format_warnings,
@@ -220,6 +243,8 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
                format_warnings=format_warnings, run_info={
             "started": started, "mode": mode, "scope_sha256": scope_hash,
             "artifact_inputs": hashes, "tool_outputs": tool_outputs, "import_workers": workers,
+            "import_attempts": import_attempts,
+            **({"api_coverage": api_coverage} if api_coverage else {}),
             "stage_import_workers": workers_by_stage, "stages": {**status, "report": "ok"},
             "stage_notes": notes, "stage_seconds": stage_seconds, "reused_stages": reused,
         })
@@ -238,7 +263,8 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             code = "INVALID_ARTIFACT" if stage != "report" else "REPORT_FAILED"
         print(terminal_text(f"{STAGE_LABELS[stage]} [{code}]: {exc}"), file=sys.stderr)
         try:
-            write_json(run_dir / "failure.json", {"stages": status, "code": code, "error": str(exc)})
+            write_json(run_dir / "failure.json", {"stages": status, "code": code, "error": str(exc),
+                                                   "import_attempts": import_attempts})
         except OSError as log_error:
             print(f"could not save failure diagnostics: {log_error}", file=sys.stderr)
         return 128 + exc.number if isinstance(exc, RunInterrupted) else 1

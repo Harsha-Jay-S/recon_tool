@@ -25,7 +25,7 @@ The command opens the artifact files to verify readability.
 .RB Use " run " to validate their contents.
 .TP
 .B run
-Process all three input artifacts. Print the new run directory under out_dir.
+Process the supplied stage artifacts. Print the new run directory under out_dir.
 The tools folder contains a summary per supplied export. Text is the default.
 The report directory includes report.txt, JSON, CSV, Markdown, and the run
 manifest. The terminal shows up to 20 hosts. Read report.txt for all hosts. The manifest records
@@ -282,3 +282,18 @@ overrides it for one source. Valid summary formats are text, json and csv.
 Unsupported choices warn on stderr and in run-meta.json. The next supported
 setting or text is used. Import formats such as Nmap XML are independent
 of the supported summary formats.
+
+.SH CTF PROFILE AND OPTIONAL API INPUT
+Run recon \-\-ctf scope.txt \-\-profile ctf to use the sample text-first profile.
+The CTF shortcut sets mode and scope for a single run.
+The overwrite flag applies to report and merge only.
+.PP
+Passive and active input files are required. API inputs are optional.
+Recon analyzes supplied URLs or scripts even without an HTTP observation.
+With no API input, the manifest records coverage as unavailable when HTTP
+was observed, or not applicable to the supplied data otherwise.
+.PP
+Set read_retries under a tool section to retry temporary export read errors.
+The range is 0 to 2 and the default is 0. See import_attempts in the manifest.
+Invalid input, missing files and permission errors are not retried.
+The health_retries setting controls the loopback HTTP check independently.

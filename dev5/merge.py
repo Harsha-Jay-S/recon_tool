@@ -173,7 +173,7 @@ def saved_tool_provenance(destination, input_hashes):
             or not isinstance(previous.get("tool_outputs"), dict)
             or not isinstance(previous.get("artifact_inputs"), dict)):
         return {}
-    return {key: previous[key] for key in ("artifact_inputs", "tool_outputs", "format_warnings")
+    return {key: previous[key] for key in ("artifact_inputs", "tool_outputs", "format_warnings", "api_coverage", "import_attempts")
             if key in previous}
 
 
@@ -208,7 +208,7 @@ def report(source, destination, *, run_info=None, quiet=False, output_format="te
         for name, result in status.items():
             if result["rejected"] or result["execution"] == "degraded":
                 raise ValueError(f"{STAGE_LABELS[name]}: invalid or degraded stage output")
-            result["execution"] = "ok"
+            result["execution"] = run_info.get("stages", {}).get(name, "ok")
         meta.update(run_info)
     # Only aggregate fields are rendered into the shareable Markdown.
     markdown = (
@@ -219,7 +219,8 @@ def report(source, destination, *, run_info=None, quiet=False, output_format="te
         "| --- | ---: | ---: | --- |\n"
     )
     for name, result in status.items():
-        markdown += f"| {STAGE_LABELS[name]} | {result['records']} | {result['rejected']} | {result['execution']} |\n"
+        execution = result["execution"].replace("_", " ")
+        markdown += f"| {STAGE_LABELS[name]} | {result['records']} | {result['rejected']} | {execution} |\n"
 
     canonical = snapshot(records)
     if destination.is_symlink():
