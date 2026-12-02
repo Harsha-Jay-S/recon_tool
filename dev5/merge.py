@@ -13,16 +13,17 @@ from tempfile import TemporaryDirectory
 if __name__ == "__main__" and not __package__:
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
+from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS
 from dev3.artifacts import invalid_service_field, ip_literal, strings
 from dev3.scope import normalized_name
 
 from dev5.snapshot import snapshot
 from dev5.render import ANSI, terminal_text
 
-MODULES = ("dev2.json", "dev3.json", "dev4.json")
+REPORT_FORMAT_VERSION = 2
 
 
-def invalid_field(name, record, *, mode=None):
+def invalid_field(stage, record, *, mode=None):
     if not isinstance(record, dict):
         return "record must be an object"
     host = record.get("host")
@@ -34,7 +35,7 @@ def invalid_field(name, record, *, mode=None):
         normalized_name(host)
     except ValueError:
         return "host"
-    if name == "dev2.json":
+    if stage == "passive_recon":
         ips = record.get("ips")
         if not isinstance(ips, list) or not all(map(ip_literal, ips)) or (
             not ips and record.get("discovered") is not True and not record.get("dns")
@@ -55,7 +56,7 @@ def invalid_field(name, record, *, mode=None):
                         return "aliases"
             except ValueError:
                 return "aliases"
-    elif name == "dev3.json":
+    elif stage == "active_recon":
         field = invalid_service_field(record, mode=mode)
         if field:
             return field
@@ -74,8 +75,11 @@ def read_inputs(directory):
     hashes = {}
     diagnostics = []
     status = {}
-    for name in MODULES:
+    for stage, name in STAGE_FILES.items():
         path = directory / name
+        legacy = directory / LEGACY_FILES[stage]
+        if not path.exists() and not path.is_symlink() and legacy.is_file():
+            path = legacy
         try:
             raw = path.read_bytes()
             rows = json.loads(raw)
@@ -83,16 +87,16 @@ def read_inputs(directory):
             raise ValueError(f"cannot read {path}: {exc}") from exc
         if not isinstance(rows, list):
             raise ValueError(f"{path} must contain a JSON array")
-        hashes[name] = hashlib.sha256(raw).hexdigest()
+        hashes[path.name] = hashlib.sha256(raw).hexdigest()
         records = []
         for index, row in enumerate(rows):
-            field = invalid_field(name, row)
+            field = invalid_field(stage, row)
             if field is not None:
                 diagnostics.append(f"{name}[{index}]: invalid {field}")
             else:
                 records.append(row)
-        inputs[name] = records
-        status[name] = {
+        inputs[stage] = records
+        status[stage] = {
             "records": len(records),
             "rejected": len(rows) - len(records),
             "empty": not rows,
@@ -108,23 +112,23 @@ def merge(inputs, diagnostics):
     hosts = {}
     by_ip = defaultdict(set)
     candidates = defaultdict(set)
-    for row in inputs["dev2.json"]:
+    for row in inputs["passive_recon"]:
         for alias in row.get("aliases", []):
             candidates[normalized_name(alias)].add(normalized_name(row["host"]))
     aliases = {
         alias: next(iter(owners)) for alias, owners in candidates.items()
         if len(owners) == 1 and not owners.intersection(candidates)
     }
-    for row in inputs["dev3.json"]:
+    for row in inputs["active_recon"]:
         host = normalized_name(row["host"])
         if row["ip"] and not ip_literal(host):
             by_ip[normalized_name(row["ip"])].add(aliases.get(host, host))
-    for name in MODULES:
-        for row in inputs[name]:
+    for stage, name in STAGE_FILES.items():
+        for row in inputs[stage]:
             host = normalized_name(row["host"])
             host = aliases.get(host, host)
             notes = []
-            if name == "dev3.json" and host not in hosts and ip_literal(host):
+            if stage == "active_recon" and host not in hosts and ip_literal(host):
                 ip_owners = by_ip[normalized_name(row["ip"] or host)]
                 if len(ip_owners) == 1:
                     host = next(iter(ip_owners))
@@ -135,14 +139,14 @@ def merge(inputs, diagnostics):
                 "host": host, "ips": [], "ports": [], "tech": [], "urls": [],
                 "notes": [], "source_records": {},
             })
-            item["source_records"].setdefault(name, []).append(row)
+            item["source_records"].setdefault(stage, []).append(row)
             item["notes"].extend(notes)
-            if name == "dev2.json":
+            if stage == "passive_recon":
                 for ip in row["ips"]:
                     address = normalized_name(ip)
                     by_ip[address].add(host)
                     item["ips"].append(address)
-            elif name == "dev3.json":
+            elif stage == "active_recon":
                 if row["ip"]:
                     item["ips"].append(normalized_name(row["ip"]))
                 item["ports"].append({"port": row["port"], "service": row["service"],
@@ -187,6 +191,7 @@ def report(source, destination, *, run_info=None, quiet=False):
         "urls": sum(len(r["urls"]) for r in records),
     }
     meta = {
+        "report_format_version": REPORT_FORMAT_VERSION,
         "started": started,
         "finished": datetime.now(timezone.utc).isoformat(),
         "mode": None,
@@ -202,7 +207,7 @@ def report(source, destination, *, run_info=None, quiet=False):
     if run_info is not None:
         for name, result in status.items():
             if result["rejected"] or result["execution"] == "degraded":
-                raise ValueError(f"{name}: invalid or degraded stage output")
+                raise ValueError(f"{STAGE_LABELS[name]}: invalid or degraded stage output")
             result["execution"] = "ok"
         meta.update(run_info)
     # Only aggregate fields are rendered into the shareable Markdown.
@@ -214,7 +219,7 @@ def report(source, destination, *, run_info=None, quiet=False):
         "| --- | ---: | ---: | --- |\n"
     )
     for name, result in status.items():
-        markdown += f"| {name} | {result['records']} | {result['rejected']} | {result['execution']} |\n"
+        markdown += f"| {STAGE_LABELS[name]} | {result['records']} | {result['rejected']} | {result['execution']} |\n"
 
     canonical = snapshot(records)
     destination.mkdir(parents=True, exist_ok=True)

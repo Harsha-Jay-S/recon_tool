@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
+from dev1.stages import LEGACY_FILES
 from dev3.scope import normalized_name
 
 VERSION = 1
@@ -23,7 +24,7 @@ def snapshot(records):
             add("ip", (name, address))
         observations = {}
         source = host["source_records"]
-        for item in source.get("dev3.json", []):
+        for item in source.get("active_recon", source.get(LEGACY_FILES["active_recon"], [])):
             key = (name, normalized_name(item["ip"] or name), item["port"])
             if item.get("protocol", "tcp") != "tcp":
                 key += (item["protocol"],)
@@ -47,12 +48,12 @@ def snapshot(records):
             add("service", identity, {field: sorted(values) for field, values in observed.items()})
         for url in host["urls"]:
             add("url", (name, url))
-        for item in source.get("dev2.json", []):
+        for item in source.get("passive_recon", source.get(LEGACY_FILES["passive_recon"], [])):
             for observation in item.get("dns", []):
                 add("dns", (name, observation["type"], observation["value"]))
             for alias in item.get("aliases", []):
                 add("alias", (name, normalized_name(alias)))
-        for item in source.get("dev4.json", []):
+        for item in source.get("api_analysis", source.get(LEGACY_FILES["api_analysis"], [])):
             for field, kind in (("js_endpoints", "js_endpoint"), ("params", "parameter")):
                 for value in item.get(field, []):
                     add(kind, (name, value))

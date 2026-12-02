@@ -38,17 +38,17 @@ def analyze(rows, directory, targets, hashes=None):
     records = {}
     for index, row in enumerate(rows):
         if not isinstance(row, dict) or not isinstance(row.get("host"), str):
-            raise ValueError(f"dev4 row {index} requires a host")
+            raise ValueError(f"API analysis row {index} requires a host")
         host = normalized_name(row["host"])
         if host not in targets:
-            raise ValueError(f"dev4 row {index} host is outside the approved inputs")
+            raise ValueError(f"API analysis row {index} host is outside the approved inputs")
         record = records.setdefault(host, {
             "urls": set(), "js_endpoints": set(), "params": set(), "secrets_hint": set(),
         })
         for field in ("urls", "scripts"):
             values = row.get(field, [])
             if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
-                raise ValueError(f"dev4 row {index} {field} must be an array of strings")
+                raise ValueError(f"API analysis row {index} {field} must be an array of strings")
             for value in values:
                 if field == "urls":
                     route, params = summarize_url(value, host)
@@ -58,7 +58,7 @@ def analyze(rows, directory, targets, hashes=None):
                     continue
                 path = (directory / value).resolve()
                 if Path(value).is_absolute() or not path.is_relative_to(directory) or not path.is_file():
-                    raise ValueError(f"dev4 row {index} references an invalid script file")
+                    raise ValueError(f"API analysis row {index} references an invalid script file")
                 try:
                     raw_script = read_bounded(path, 2 * 1024 * 1024)
                     script = raw_script.decode("utf-8")
@@ -66,9 +66,9 @@ def analyze(rows, directory, targets, hashes=None):
                         key = f"script:{path.relative_to(directory).as_posix()}"
                         digest = sha256(raw_script).hexdigest()
                         if hashes.setdefault(key, digest) != digest:
-                            raise ValueError(f"dev4 row {index} script changed during analysis")
+                            raise ValueError(f"API analysis row {index} script changed during analysis")
                 except (OSError, UnicodeError) as exc:
-                    raise ValueError(f"dev4 row {index} could not read a script file") from exc
+                    raise ValueError(f"API analysis row {index} could not read a script file") from exc
                 for match in PATH_LITERAL.finditer(script):
                     route, params = summarize_url(match["url"], host)
                     if route:

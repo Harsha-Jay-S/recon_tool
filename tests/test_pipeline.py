@@ -75,6 +75,11 @@ class PipelineTest(unittest.TestCase):
 
     def test_mode_shortcuts_start_a_run_with_the_given_scope(self):
         (self.root / "scope.txt").rename(self.root / "alternate-scope.txt")
+        original_config = self.config.read_bytes()
+        too_small = self.invoke("--ctf", "alternate-scope.txt", "--max-targets", "3", command=None)
+        self.assertEqual(too_small.returncode, 2)
+        self.assertIn("exceeds 3 distinct targets", too_small.stderr)
+        self.assertEqual(self.config.read_bytes(), original_config)
         for mode in ("ctf", "audit"):
             with self.subTest(mode=mode):
                 result = self.invoke(f"--{mode}", "alternate-scope.txt", command=None)
@@ -94,13 +99,13 @@ class PipelineTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
-        for name in ("dev2.json", "dev3.json", "dev4.json"):
+        for name in ("passive-results.json", "active-results.json", "api-findings.json"):
             self.assertTrue((run / name).is_file())
         bundle = run / "report"
         meta = json.loads((bundle / "run-meta.json").read_text())
-        self.assertEqual(meta["stages"], dict.fromkeys(("dev2", "dev3", "dev4", "dev5"), "ok"))
+        self.assertEqual(meta["stages"], dict.fromkeys(("passive_recon", "active_recon", "api_analysis", "report"), "ok"))
         self.assertEqual(meta["counts"], {"hosts": 2, "ports": 2, "urls": 1})
-        self.assertEqual(set(meta["stage_seconds"]), {"dev2", "dev3", "dev4"})
+        self.assertEqual(set(meta["stage_seconds"]), {"passive_recon", "active_recon", "api_analysis"})
         self.assertTrue(all(duration >= 0 for duration in meta["stage_seconds"].values()))
         self.assertEqual(meta["stage_notes"], ["unresolved.example.test: unresolved"])
         for name, digest in meta["reports"].items():
@@ -112,14 +117,14 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(app["notes"], ["joined on ip"])
         self.assertEqual(app["tech"], ["fixture-web"])
         self.assertEqual(app["urls"], ["/search"])
-        endpoints = app["source_records"]["dev4.json"][0]
+        endpoints = app["source_records"]["api_analysis"][0]
         self.assertEqual(endpoints["js_endpoints"], ["/api/items"])
         self.assertEqual(endpoints["params"], ["page", "q"])
         self.assertTrue(endpoints["secrets_hint"])
         self.assertNotIn("fixture-secret-value", report)
         self.assertNotIn("fixture-query-value", report)
         self.assertNotIn("secret assignment", (bundle / "report.md").read_text())
-        health = records["127.0.0.1"]["source_records"]["dev3.json"][0]
+        health = records["127.0.0.1"]["source_records"]["active_recon"][0]
         self.assertEqual(health["http"]["status"], 204)
         self.assertEqual(health["source_tool"], "loopback HTTP health check")
 
@@ -222,12 +227,12 @@ class PipelineTest(unittest.TestCase):
         (self.artifacts / "dev3.json").write_text("{")
         failed = self.run_directory(self.invoke(), code=1)
         failure = json.loads((failed / "failure.json").read_text())
-        self.assertEqual(failure["stages"]["dev3"], "failed")
+        self.assertEqual(failure["stages"]["active_recon"], "failed")
         self.assertIn("dev3.json", failure["error"])
         self.assertFalse((failed / "report" / "run-meta.json").exists())
         self.save("dev3.json", [{"host": "app.example.test", "port": "bad"}])
         failed_record = self.run_directory(self.invoke(), code=1)
-        self.assertIn("dev3.json[0]", (failed_record / "failure.json").read_text())
+        self.assertIn("active-results.json[0]", (failed_record / "failure.json").read_text())
         for name in ("dev2.json", "dev3.json", "dev4.json"):
             self.save(name, [])
         with ThreadPoolExecutor(2) as pool:
@@ -251,8 +256,8 @@ class PipelineTest(unittest.TestCase):
         self.save("dev4.json", [{"host": "app.example.test", "scripts": ["../outside.js"]}])
         result = self.invoke()
         run = self.run_directory(result, code=1)
-        self.assertIn("dev4 row 0", result.stderr)
-        self.assertIn("dev4 row 0", (run / "failure.json").read_text())
+        self.assertIn("API analysis row 0", result.stderr)
+        self.assertIn("API analysis row 0", (run / "failure.json").read_text())
         self.assertFalse((run / "report").exists())
 
 

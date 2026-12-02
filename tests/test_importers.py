@@ -43,7 +43,7 @@ class ImporterTest(unittest.TestCase):
         self.assertEqual(record["host"], "app.example.test")
         self.assertEqual(record["ips"], ["192.0.2.8", "2001:db8::1"])
         self.assertEqual(record["ports"], [{"port": 443, "service": "https"}])
-        self.assertEqual(record["source_records"]["dev3.json"][1]["http"]["title"], "Report")
+        self.assertEqual(record["source_records"]["active_recon"][1]["http"]["title"], "Report")
         report_text = (bundle / "report.json").read_text()
         self.assertNotIn("session=secret", report_text)
         self.assertNotIn("do-not-copy", report_text)

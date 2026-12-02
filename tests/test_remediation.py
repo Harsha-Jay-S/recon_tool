@@ -99,12 +99,12 @@ class RemediationTest(unittest.TestCase):
                 self.assertEqual(result, 128 + number)
                 run = Path(output.getvalue().splitlines()[0].removeprefix("run directory: "))
                 state = json.loads((run / "checkpoint.json").read_bytes())
-                self.assertEqual(set(state["stages"]), {"dev2"})
+                self.assertEqual(set(state["stages"]), {"passive_recon"})
                 failure = json.loads((run / "failure.json").read_bytes())
                 self.assertEqual(failure["code"], "INTERRUPTED")
                 resumed = self.invoke("--resume", run.name, "--verbose")
                 self.assertEqual(self.run_directory(resumed), run)
-                self.assertIn("dev2: reused", resumed.stderr)
+                self.assertIn("Passive recon: reused", resumed.stderr)
 
     def test_truncated_checkpoint_is_rejected(self):
         (self.artifacts / "dev4.json").write_text("{")

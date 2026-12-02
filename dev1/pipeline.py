@@ -9,7 +9,8 @@ from tempfile import mkdtemp
 from time import perf_counter
 
 from dev1.collectors import collector_for, load_rows
-from dev1.checkpoint import digest, policy_hash, reusable, run_state, write_json
+from dev1.checkpoint import copy_verified_output, digest, policy_hash, reusable, run_state, write_json
+from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS
 from dev1.loopback import LoopbackError, health_status
 from dev2.dev2 import normalize
 from dev3.artifacts import normalize_banner
@@ -19,9 +20,9 @@ from dev5.merge import invalid_field, report
 from dev5.render import terminal_text
 
 STAGE_CONTRACTS = {
-    "dev2": (2, "dev2/dev2.py"),
-    "dev3": (2, "dev3/artifacts.py"),
-    "dev4": (1, "dev4/analysis.py"),
+    "passive_recon": (2, "dev2/dev2.py"),
+    "active_recon": (2, "dev3/artifacts.py"),
+    "api_analysis": (1, "dev4/analysis.py"),
 }
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,18 +36,18 @@ class RunInterrupted(RuntimeError):
 def service_records(rows, targets, health_port, *, mode, retries=0):
     records = []
     for index, row in enumerate(rows):
-        invalid = invalid_field("dev3.json", row, mode=mode)
+        invalid = invalid_field("active_recon", row, mode=mode)
         if invalid:
-            raise ValueError(f"dev3.json[{index}]: invalid {invalid}")
+            raise ValueError(f"active-results.json[{index}]: invalid {invalid}")
         host = normalized_name(row["host"])
         if host not in targets:
-            raise ValueError(f"dev3.json[{index}]: host is outside the approved inputs")
+            raise ValueError(f"active-results.json[{index}]: host is outside the approved inputs")
         if row.get("status") in ("placeholder", "degraded") or row.get("source_tool") == "none":
-            raise ValueError(f"dev3.json[{index}]: supplied record indicates degraded execution")
+            raise ValueError(f"active-results.json[{index}]: supplied record indicates degraded execution")
         try:
             records.append(normalize_banner({**row, "host": host}))
         except ValueError as exc:
-            raise ValueError(f"dev3.json[{index}]: {exc}") from exc
+            raise ValueError(f"active-results.json[{index}]: {exc}") from exc
     if health_port is not None:
         if "127.0.0.1" not in targets:
             raise ValueError("loopback target was not approved by scope preflight")
@@ -74,9 +75,9 @@ def processors(targets, directory, port, mode, retries):
         return output, []
 
     return {
-        "dev2": (dns, True),
-        "dev3": (services, False),
-        "dev4": (endpoints, False),
+        "passive_recon": (dns, True),
+        "active_recon": (services, False),
+        "api_analysis": (endpoints, False),
     }
 
 
@@ -119,14 +120,13 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
         print(f"run directory: {run_dir}", flush=True)
     started = datetime.now(timezone.utc).isoformat()
     stage_seconds = {}
-    status = dict.fromkeys(("dev2", "dev3", "dev4", "dev5"), "pending")
+    status = dict.fromkeys((*STAGE_FILES, "report"), "pending")
     hashes = {}
     notes = []
     reused = []
-    stage = "dev2"
+    stage = "passive_recon"
     try:
-        if not resume:
-            write_json(path, state)
+        write_json(path, state)
         for stage, (parse, wrapped) in processors(set(targets), directory, collector.health_port(values), mode, values.get("health_retries", 2)).items():
             if number := interrupted():
                 raise RunInterrupted(number)
@@ -135,7 +135,7 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             if strict_hash:
                 signature["implementation_sha256"] = digest(ROOT / filename)
             start = perf_counter()
-            name = f"{stage}.json"
+            name = STAGE_FILES[stage]
             output = run_dir / name
             rows = []
             source_fingerprints = []
@@ -146,7 +146,13 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
                 rows.extend(observed)
             source_hash = sha256("\n".join(source_fingerprints).encode()).hexdigest()
             saved = state["stages"].get(stage)
-            if resume and reusable(saved, source_hash, output, directory, signature):
+            saved_output = output
+            if resume and not output.exists() and not output.is_symlink():
+                saved_output = run_dir / LEGACY_FILES[stage]
+            can_reuse = resume and reusable(saved, source_hash, saved_output, directory, signature)
+            if can_reuse and saved_output != output:
+                can_reuse = copy_verified_output(saved_output, output, saved["output_hash"])
+            if can_reuse:
                 reused.append(stage)
             else:
                 dependencies = {}
@@ -165,14 +171,14 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             status[stage] = "ok"
             stage_seconds[stage] = round(perf_counter() - start, 6)
             if verbose:
-                print(f"{stage}: {'reused' if stage in reused else 'processed'}", file=sys.stderr)
+                print(f"{STAGE_LABELS[stage]}: {'reused' if stage in reused else 'processed'}", file=sys.stderr)
 
-        stage = "dev5"
+        stage = "report"
         if number := interrupted():
             raise RunInterrupted(number)
         report(run_dir, run_dir / "report", quiet=quiet, run_info={
             "started": started, "mode": mode, "scope_sha256": scope_hash,
-            "artifact_inputs": hashes, "stages": {**status, "dev5": "ok"},
+            "artifact_inputs": hashes, "stages": {**status, "report": "ok"},
             "stage_notes": notes, "stage_seconds": stage_seconds, "reused_stages": reused,
         })
         (run_dir / "failure.json").unlink(missing_ok=True)
@@ -187,8 +193,8 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
         elif isinstance(exc, OSError):
             code = "FILE_IO"
         else:
-            code = "INVALID_ARTIFACT" if stage != "dev5" else "REPORT_FAILED"
-        print(terminal_text(f"{stage} [{code}]: {exc}"), file=sys.stderr)
+            code = "INVALID_ARTIFACT" if stage != "report" else "REPORT_FAILED"
+        print(terminal_text(f"{STAGE_LABELS[stage]} [{code}]: {exc}"), file=sys.stderr)
         try:
             write_json(run_dir / "failure.json", {"stages": status, "code": code, "error": str(exc)})
         except OSError as log_error:

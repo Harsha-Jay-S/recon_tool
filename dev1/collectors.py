@@ -6,6 +6,7 @@ from typing import Protocol
 from functools import partial
 
 from dev1 import importers
+from dev1.stages import INPUT_ALIASES, LEGACY_FILES, STAGE_FILES, STAGE_LABELS
 
 ARTIFACT_LIMIT = 16 * 1024 * 1024
 
@@ -36,7 +37,7 @@ def load_rows(path, *, dev2=False):
 
 
 FORMATS = {
-    "dev2": {
+    "passive_recon": {
         "subfinder.txt": importers.discovered_hosts,
         "subfinder.jsonl": partial(importers.discovered_hosts, jsonl=True),
         "amass.txt": importers.discovered_hosts,
@@ -44,9 +45,8 @@ FORMATS = {
         "dns.json": importers.dns_records,
         "dns.jsonl": partial(importers.dns_records, jsonl=True),
     },
-    "dev3": {"nmap.xml": importers.nmap_xml, "httpx.jsonl": importers.httpx_jsonl},
+    "active_recon": {"nmap.xml": importers.nmap_xml, "httpx.jsonl": importers.httpx_jsonl},
 }
-STAGE_INPUTS = {"dev2": "dns-results", "dev3": "services", "dev4": "endpoints"}
 IMPORTERS = {name: parser for formats in FORMATS.values() for name, parser in formats.items()}
 
 
@@ -58,7 +58,8 @@ class Collector(Protocol):
 
 class ArtifactCollector:
     def sources(self, directory, stage):
-        filenames = (STAGE_INPUTS[stage], stage)
+        filenames = (Path(STAGE_FILES[stage]).stem, INPUT_ALIASES[stage],
+                     Path(LEGACY_FILES[stage]).stem)
         canonical = [directory / f"{name}.{extension}" for name in filenames
                      for extension in ("json", "jsonl")]
         paths = [path for path in canonical if path.is_file()]
@@ -66,12 +67,12 @@ class ArtifactCollector:
             raise ValueError(f"{directory}: provide one JSON or JSONL file for {filenames[0]}")
         paths.extend(directory / name for name in FORMATS.get(stage, ()) if (directory / name).is_file())
         if not paths:
-            raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]} (also accepts {stage}.json)")
+            raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]}")
         for path in paths:
             if not path.resolve().is_relative_to(directory.resolve()):
                 raise ValueError(f"{path}: artifact is outside the configured directory")
         if sum(path.stat().st_size for path in paths) > ARTIFACT_LIMIT:
-            raise ValueError(f"{stage} artifacts exceed the {ARTIFACT_LIMIT}-byte stage limit")
+            raise ValueError(f"{STAGE_LABELS[stage]} artifacts exceed the {ARTIFACT_LIMIT}-byte stage limit")
         return tuple(paths)
 
     def collect(self, path, *, dev2):

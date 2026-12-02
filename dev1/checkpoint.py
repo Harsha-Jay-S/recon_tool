@@ -1,13 +1,15 @@
 """Run-local checkpoints for the supplied-artifact pipeline."""
 import json
 from pathlib import Path
+from shutil import copyfileobj
 from tempfile import NamedTemporaryFile
 from hashlib import file_digest, sha256
 
 from dev1.collectors import read_bounded
+from dev1.stages import LEGACY_FILES
 
 
-VERSION = 2
+VERSION = 3
 
 
 def write_json(path, value):
@@ -27,9 +29,16 @@ def run_state(path, identity, *, resume):
         return {"version": VERSION, "identity": identity, "stages": {}}
     try:
         value = json.loads(path.read_bytes())
-        if (not isinstance(value, dict) or value.get("version") != VERSION
+        if (not isinstance(value, dict) or value.get("version") not in (2, VERSION)
                 or value.get("identity") != identity or not isinstance(value.get("stages"), dict)):
             raise ValueError("checkpoint version or run settings differ")
+        if value["version"] == 2:
+            value["stages"] = {
+                stage: value["stages"][Path(file).stem]
+                for stage, file in LEGACY_FILES.items()
+                if Path(file).stem in value["stages"]
+            }
+            value["version"] = VERSION
         return value
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"cannot resume {path.parent.name}: {exc}") from None
@@ -61,6 +70,21 @@ def reusable(saved, source_hash, output, directory, signature):
     except (OSError, ValueError, RuntimeError):
         return False
     return True
+
+
+def copy_verified_output(source, destination, expected):
+    """Copy a verified legacy artifact without publishing partial bytes."""
+    with source.open("rb") as stream, NamedTemporaryFile(dir=destination.parent, delete=False) as copy:
+        temporary = Path(copy.name)
+        try:
+            copyfileobj(stream, copy)
+            copy.flush()
+            if digest(temporary) != expected:
+                return False
+            temporary.replace(destination)
+            return True
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def policy_hash(path):

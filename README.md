@@ -17,9 +17,9 @@ demo=$(mktemp -d)
 mkdir "$demo/artifacts"
 printf 'app.example.test\n' > "$demo/targets.txt"
 cp "$demo/targets.txt" "$demo/scope.txt"
-printf '[{"host":"app.example.test","ips":["192.0.2.8"]}]\n' > "$demo/artifacts/dns-results.json"
-printf '[]\n' > "$demo/artifacts/services.json"
-printf '[{"host":"app.example.test","urls":["/health"]}]\n' > "$demo/artifacts/endpoints.json"
+printf '[{"host":"app.example.test","ips":["192.0.2.8"]}]\n' > "$demo/artifacts/passive-results.json"
+printf '[]\n' > "$demo/artifacts/active-results.json"
+printf '[{"host":"app.example.test","urls":["/health"]}]\n' > "$demo/artifacts/api-findings.json"
 
 recon run --in "$demo/targets.txt" --scope "$demo/scope.txt" \
   --mode audit --artifacts "$demo/artifacts" --out-dir "$demo/out"
@@ -60,12 +60,14 @@ recon run --config recon.toml --profile local
 
 | Stage | Files it reads |
 | --- | --- |
-| DNS and discovery | `dns-results.json` or `dns-results.jsonl`, `subfinder.txt`, `subfinder.jsonl`, `amass.txt`, `amass.jsonl`, `dns.json`, `dns.jsonl` |
-| Services and HTTP | `services.json` or `services.jsonl`, `nmap.xml`, `httpx.jsonl` |
-| URLs and scripts | `endpoints.json` or `endpoints.jsonl` |
+| Passive recon | `passive-results.json` or `passive-results.jsonl`, `subfinder.txt`, `subfinder.jsonl`, `amass.txt`, `amass.jsonl`, `dns.json`, `dns.jsonl` |
+| Active recon results | `active-results.json` or `active-results.jsonl`, `nmap.xml`, `httpx.jsonl` |
+| API and JavaScript analysis | `api-findings.json` or `api-findings.jsonl` |
 
 Supply at least one file per stage. Use an empty JSON array when a stage has no results.
 You can combine tool exports with the stage file. Choose one JSON or JSONL file per stage.
+Older input names still work, including `dns-results.json`, `services.json`, and `endpoints.json`.
+The numbered `dev2.json` through `dev4.json` names still work too.
 
 - **DNS and discovery:** Use `host` and `ips`. A JSON array or `{"results": [...]}` works. Unresolved hosts appear in the manifest.
   Discovery JSONL uses `host` or `name`. DNS exports use `name`, `type`, and `value`.
@@ -118,7 +120,8 @@ Retry delays have jitter and a five-second ceiling. Use `--health-retries 0` for
 
 ## Read reports and compare runs
 
-Open the run's `report/` folder. Compare two saved snapshots with `diff`. No config file is needed for the comparison.
+The run contains `passive-results.json`, `active-results.json`, and `api-findings.json`.
+Open its `report/` folder. Compare two saved snapshots with `diff`. No config file is needed for the comparison.
 
 ```sh
 recon diff --baseline OLD/report/snapshot.json \
@@ -149,6 +152,11 @@ recon merge --in ./out/run-EXAMPLE --out ./report
 
 The merger lists invalid rows in the manifest. Missing files or malformed JSON stop the merge and preserve the previous report.
 It writes the manifest last. Use the hashes there to check the exported files.
+Both report commands also read older run folders. The new processed filename wins if both names exist.
+
+New manifests use `report_format_version: 2`. JSON stage keys use
+`passive_recon`, `active_recon`, `api_analysis`, and `report` where applicable.
+Input hashes keep the original filenames.
 
 ## Resume a failed run
 
@@ -161,6 +169,7 @@ recon run --config recon.toml --resume run-EXAMPLE --verbose
 Resume reuses completed artifact stages when their contract, scope, settings, and file hashes match.
 Use `--strict-hash` to include parser source hashes. Referenced script hashes always apply.
 Completed runs and loopback runs cannot be resumed. Start a fresh run if you have a version-1 checkpoint.
+Version-2 checkpoints reuse verified output under the new filenames. Stages with changed hashes run again.
 Existing snapshots still work with `diff`.
 
 Use `--quiet` to hide progress or `--verbose` to see stage activity on stderr.
@@ -180,7 +189,8 @@ The installed command works from any folder with your inputs and config.
 
 The tool reads `./recon.toml` by default. Use `--config PATH` for another file.
 Settings apply in this order: built-in defaults, `[defaults]`, the selected profile, then CLI flags.
-Set `default_profile` or pass `--profile NAME`. TOML paths are relative to the file. CLI paths are relative to your shell.
+Set `default_profile` or pass `--profile NAME`. A flag changes just the current run.
+For example, `recon --ctf scope.txt --max-targets 500` overrides the target limit. TOML paths are relative to the file. CLI paths are relative to your shell.
 
 | TOML key | CLI flag |
 | --- | --- |
@@ -220,7 +230,8 @@ recon_tool/
 │   ├── pipeline.py            Runs stages and hands results to reporting
 │   ├── loopback.py            Checks a local HTTP service and handles retries
 │   ├── checkpoint.py          Saves progress and checks hashes before resume
-│   └── shutdown.py            Handles SIGINT and SIGTERM at stage boundaries
+│   ├── shutdown.py            Handles SIGINT and SIGTERM at stage boundaries
+│   └── stages.py              Defines the public stage and file names
 ├── dev2/                      Cleans saved DNS and discovery results
 │   └── dev2.py                Normalizes hosts, addresses, and aliases
 ├── dev3/                      Validates scope and saved service results

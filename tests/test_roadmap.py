@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
+from dev1.stages import LEGACY_FILES, STAGE_FILES
 from dev1.pipeline import LoopbackError, service_records
 from dev5.snapshot import compare
 from test_pipeline import PipelineTest as Fixture
@@ -31,17 +32,62 @@ class RoadmapTest(unittest.TestCase):
     def test_resume_skips_valid_stage_and_reprocesses_tampered_output(self):
         (self.artifacts / "dev4.json").write_text("{")
         run = self.run_directory(self.invoke(), code=1)
-        (run / "dev3.json").write_text("[]")
+        (run / "active-results.json").write_text("[]")
         self.save("dev4.json", [])
         resumed = self.invoke("--resume", run.name, "--verbose")
         self.assertEqual(self.run_directory(resumed), run)
-        self.assertIn("dev2: reused", resumed.stderr)
-        self.assertIn("dev3: processed", resumed.stderr)
+        self.assertIn("Passive recon: reused", resumed.stderr)
+        self.assertIn("Active recon results: processed", resumed.stderr)
         self.assertFalse((run / "failure.json").exists())
         meta = json.loads((run / "report/run-meta.json").read_bytes())
-        self.assertEqual(meta["reused_stages"], ["dev2"])
+        self.assertEqual(meta["reused_stages"], ["passive_recon"])
         self.assertEqual(meta["counts"]["ports"], 1)
         self.assertIn("immutable", self.invoke("--resume", run.name).stderr)
+
+    def test_resume_version_two_checkpoint_with_verified_legacy_outputs(self):
+        (self.artifacts / "dev4.json").write_text("{")
+        run = self.run_directory(self.invoke(), code=1)
+        path = run / "checkpoint.json"
+        checkpoint = json.loads(path.read_bytes())
+        checkpoint["version"] = 2
+        checkpoint["stages"] = {
+            LEGACY_FILES[stage].removesuffix(".json"): details
+            for stage, details in checkpoint["stages"].items()
+        }
+        path.write_text(json.dumps(checkpoint))
+        for stage in ("passive_recon", "active_recon"):
+            (run / STAGE_FILES[stage]).rename(run / LEGACY_FILES[stage])
+        expected = (run / LEGACY_FILES["passive_recon"]).read_bytes()
+        (run / LEGACY_FILES["active_recon"]).write_text("[]")
+        self.save("dev4.json", [])
+        self.assertEqual(self.run_directory(self.invoke("--resume", run.name)), run)
+        self.assertEqual((run / STAGE_FILES["passive_recon"]).read_bytes(), expected)
+        self.assertNotEqual((run / STAGE_FILES["active_recon"]).read_bytes(), b"[]")
+        self.assertEqual(json.loads(path.read_bytes())["version"], 3)
+        meta = json.loads((run / "report/run-meta.json").read_bytes())
+        self.assertEqual(meta["reused_stages"], ["passive_recon"])
+
+    def test_rebuild_legacy_report_keeps_snapshot_ids(self):
+        run = self.run_directory(self.invoke())
+        expected = (run / "report/snapshot.json").read_bytes()
+        legacy = self.root / "legacy"
+        legacy.mkdir()
+        for stage, filename in STAGE_FILES.items():
+            (legacy / LEGACY_FILES[stage]).write_bytes((run / filename).read_bytes())
+        result = self.invoke("--out-dir", str(legacy), command="report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((legacy / "report/snapshot.json").read_bytes(), expected)
+        meta = json.loads((legacy / "report/run-meta.json").read_bytes())
+        self.assertEqual(meta["report_format_version"], 2)
+        self.assertEqual(set(meta["modules"]), set(STAGE_FILES))
+        self.assertEqual(set(meta["inputs"]), set(LEGACY_FILES.values()))
+        # The current name takes precedence if an older stage file is also present.
+        (legacy / STAGE_FILES["api_analysis"]).write_text("[]")
+        result = self.invoke("--out-dir", str(legacy), command="report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        meta = json.loads((legacy / "report/run-meta.json").read_bytes())
+        self.assertEqual(meta["counts"]["urls"], 0)
+        self.assertIn(STAGE_FILES["api_analysis"], meta["inputs"])
 
     def test_resume_first_stage_and_reject_changed_scope(self):
         (self.artifacts / "dev2.json").write_text("{")

@@ -18,13 +18,13 @@ def normalize(rows, targets):
     notes = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
-            raise ValueError(f"dev2 row {index} must be an object")
+            raise ValueError(f"Passive recon row {index} must be an object")
         host, ips = row.get("host"), row.get("ips")
         if not isinstance(host, str) or not host.rstrip(".") or not isinstance(ips, list):
-            raise ValueError(f"dev2 row {index} requires host and ips")
+            raise ValueError(f"Passive recon row {index} requires host and ips")
         host = normalized_name(host)
         if host not in targets:
-            raise ValueError(f"dev2 row {index} host is outside the approved inputs")
+            raise ValueError(f"Passive recon row {index} host is outside the approved inputs")
         try:
             if not all(isinstance(ip, str) for ip in ips):
                 raise ValueError
@@ -32,32 +32,32 @@ def normalize(rows, targets):
             if any("%" in ip for ip in addresses):
                 raise ValueError
         except ValueError as exc:
-            raise ValueError(f"dev2 row {index} contains an invalid IP address") from exc
+            raise ValueError(f"Passive recon row {index} contains an invalid IP address") from exc
         records.setdefault(host, set()).update(addresses)
         if row.get("discovered") is True:
             discovered.add(host)
         observations = row.get("dns", [])
         if not isinstance(observations, list):
-            raise ValueError(f"dev2 row {index} DNS observations must be an array")
+            raise ValueError(f"Passive recon row {index} DNS observations must be an array")
         for observation in observations:
             if not isinstance(observation, dict) or not all(
                 isinstance(observation.get(key), str) for key in ("type", "value")
             ):
-                raise ValueError(f"dev2 row {index} has invalid DNS observations")
+                raise ValueError(f"Passive recon row {index} has invalid DNS observations")
             dns.setdefault(host, set()).add((observation["type"], observation["value"]))
         host_aliases = row.get("aliases", [])
         if not isinstance(host_aliases, list) or not all(isinstance(alias, str) for alias in host_aliases):
-            raise ValueError(f"dev2 row {index} aliases must be an array of hostnames")
+            raise ValueError(f"Passive recon row {index} aliases must be an array of hostnames")
         for alias in host_aliases:
             alias = normalized_name(alias)
             if alias not in targets:
-                raise ValueError(f"dev2 row {index} alias is outside the approved inputs")
+                raise ValueError(f"Passive recon row {index} alias is outside the approved inputs")
             if alias != host and aliases.setdefault(alias, host) != host:
-                raise ValueError(f"dev2 row {index} alias has multiple canonical hosts")
+                raise ValueError(f"Passive recon row {index} alias has multiple canonical hosts")
     grouped = {}
     for alias, host in aliases.items():
         if host in aliases:
-            raise ValueError("dev2 aliases must point directly to a canonical host")
+            raise ValueError("Passive recon aliases must point directly to a canonical host")
         grouped.setdefault(host, []).append(alias)
         records[host].update(records.pop(alias, ()))
         if alias in discovered:
@@ -87,12 +87,12 @@ def run(targets, mode, scope_file, out, *, rows, notes=None, errors=None):
         Path(out).write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         if errors is None:
-            print(f"dev2: {exc}", file=sys.stderr)
+            print(f"Passive recon: {exc}", file=sys.stderr)
         else:
             errors.append(str(exc))
         return 1
     for note in unresolved:
-        print(f"dev2: {note}", file=sys.stderr)
+        print(f"Passive recon: {note}", file=sys.stderr)
     if notes is not None:
         notes.extend(unresolved)
     return 0

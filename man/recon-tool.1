@@ -28,12 +28,13 @@ The command opens the artifact files to verify readability.
 Process all three input artifacts. Print the new run directory under out_dir.
 The three processed artifacts, report/report.json, report/report.md and
 report/run-meta.json are written there on success. The manifest records
-input and report hashes, stage status, and elapsed time for Dev2 through Dev4. A failed stage writes
+input and report hashes, stage status, and elapsed time for the three input stages. A failed stage writes
 failure.json with its name and diagnostic when the run directory is writable.
 .TP
 .B report
-Read processed dev2.json, dev3.json and dev4.json directly from out_dir and
-write to out_dir/report. To regenerate a particular run, pass its directory
+Read passive-results.json, active-results.json and api-findings.json from
+out_dir and write to out_dir/report. The older numbered filenames also work.
+If both names exist, the new processed filename takes precedence. To regenerate a particular run, pass its directory
 via \-\-out-dir. This command preserves compatible older processed records
 and logs invalid rows as rejected.
 .SH OPTIONS
@@ -102,19 +103,19 @@ artifacts = "artifacts"
 All input files contain JSON. Supply an empty array for a valid stage with
 zero observations. Every input record host must be in the target list.
 .TP
-.B dev2.json
+.B passive-results.json
 Array of objects with host and ips (an array of IPv4 or IPv6 string values).
 The upstream {"results": [...]} wrapper is also accepted. An unresolved
 host is recorded in diagnostics and omitted from normalized records.
 .TP
-.B dev3.json
+.B active-results.json
 Array of objects with host, ip (an IP address string or empty), port (integer
 1 through 65535), service (string), http (object or null), and dirs
 (array of strings). Empty dirs are required in audit and whenever http
 is null. Optional banner and source_tool are strings. Optional http.tech
 is an array of strings.
 .TP
-.B dev4.json
+.B api-findings.json
 Array of objects with host, optional urls (strings) and optional scripts
 (relative UTF-8 files inside the artifact directory). The analyzer collects
 quoted local path references and query parameter names. Secret hints are
@@ -171,7 +172,7 @@ Read saved URLs and scripts. Run recon analyze \-\-help for options.
 Build a report from the processed files in a run directory.
 Run recon merge \-\-help for options.
 .PP
-Use dns-results.json, services.json and endpoints.json for new inputs.
+Use passive-results.json, active-results.json and api-findings.json for new inputs.
 Each also accepts a .jsonl form. Older filenames still work.
 .SH SNAPSHOTS AND RESUME
 Each report also includes report.csv and snapshot.json. Snapshots use
@@ -232,7 +233,8 @@ The stage contract version and artifact integrity hashes apply in all modes.
 .PP
 SIGINT and SIGTERM finish the current local stage, then return 130 or 143,
 respectively. Resume an incomplete artifact run by passing its run ID.
-Version-1 checkpoints require a fresh run. Snapshot versioning is separate.
+Version-1 checkpoints require a fresh run. Version-2 checkpoints reuse
+verified artifacts under the new filenames. Snapshot IDs stay the same.
 
 .SH OFFLINE IMPORTS AND DIFF REPORTS
 Besides the canonical JSON and JSONL stage files, use subfinder.txt or

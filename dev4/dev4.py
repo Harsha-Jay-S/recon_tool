@@ -14,7 +14,7 @@ def run(targets, mode, scope_file, out, *, rows, directory, hashes=None, errors=
         Path(out).write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
     except (OSError, ValueError) as exc:
         if errors is None:
-            print(f"dev4: {exc}", file=sys.stderr)
+            print(f"API analysis: {exc}", file=sys.stderr)
         else:
             errors.append(str(exc))
         return 1

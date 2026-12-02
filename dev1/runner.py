@@ -10,7 +10,8 @@ from pathlib import Path
 
 from dev1.collectors import COLLECTORS, collector_for, read_bounded
 from dev3.scope import _load_scope, check_targets, is_in_scope, normalized_name
-from dev5.merge import MODULES, report
+from dev1.stages import STAGE_FILES
+from dev5.merge import report
 from dev5.render import markdown_cell, terminal_text
 
 PATH_FIELDS = {"input", "scope", "out_dir", "artifacts", "exclude"}
@@ -195,8 +196,8 @@ def prepare_run(values):
         raise ValueError("set artifacts or pass --artifacts")
     if not directory.is_dir():
         raise ValueError(f"artifact directory does not exist or is not a directory: {directory}")
-    for name in MODULES:
-        for path in collector.sources(directory, Path(name).stem):
+    for stage in STAGE_FILES:
+        for path in collector.sources(directory, stage):
             with path.open("rb"):
                 pass
     if port is not None and "127.0.0.1" not in targets:
@@ -228,12 +229,12 @@ def check(values):
         **{key: str(value) for key, value in values.items()},
         "target_count": len(kept),
         "module_sources": {
-            "dev2": (ROOT / "dev2" / "dev2.py").is_file(),
-            "dev3": (ROOT / "dev3" / "artifacts.py").is_file(),
-            "dev4": (ROOT / "dev4" / "dev4.py").is_file(),
+            "passive_recon": (ROOT / "dev2" / "dev2.py").is_file(),
+            "active_recon": (ROOT / "dev3" / "artifacts.py").is_file(),
+            "api_analysis": (ROOT / "dev4" / "dev4.py").is_file(),
         },
         "saved_artifacts": {
-            name: True for name in MODULES
+            stage: True for stage in STAGE_FILES
         },
     }, indent=2))
 

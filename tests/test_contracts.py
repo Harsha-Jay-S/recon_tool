@@ -25,7 +25,7 @@ class ModuleContractTest(unittest.TestCase):
 
     def test_dns_rejects_invalid_address_with_record_index(self):
         rows = [{"host": "app.example.test", "ips": [True]}]
-        with self.assertRaisesRegex(ValueError, "row 0.*IP"):
+        with self.assertRaisesRegex(ValueError, "Passive recon row 0.*IP"):
             normalize(rows, {"app.example.test"})
 
     def test_service_rejects_invalid_field_types(self):
@@ -61,16 +61,16 @@ class ModuleContractTest(unittest.TestCase):
 
     def test_ambiguous_ip_join_preserves_separate_service_host(self):
         inputs = {
-            "dev2.json": [
+            "passive_recon": [
                 {"host": "one.example.test", "ips": ["192.0.2.1"]},
                 {"host": "two.example.test", "ips": ["192.0.2.1"]},
             ],
-            "dev3.json": [{"host": "192.0.2.1", "ip": "192.0.2.1", "port": 443,
+            "active_recon": [{"host": "192.0.2.1", "ip": "192.0.2.1", "port": 443,
                            "service": "https", "http": None, "dirs": []}],
-            "dev4.json": [],
+            "api_analysis": [],
         }
         diagnostics = []
         records = {record["host"]: record for record in merge(inputs, diagnostics)}
-        self.assertEqual(diagnostics, ["dev3.json: ambiguous IP for 192.0.2.1"])
+        self.assertEqual(diagnostics, ["active-results.json: ambiguous IP for 192.0.2.1"])
         self.assertEqual(records["192.0.2.1"]["ports"], [{"port": 443, "service": "https"}])
         self.assertEqual(records["one.example.test"]["ports"], [])
