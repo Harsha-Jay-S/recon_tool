@@ -1,4 +1,4 @@
-"""Validate and merge saved recon artifacts without network access."""
+"""Combine processed stage files into reports. Runs offline."""
 import argparse
 import csv
 from collections import defaultdict
@@ -261,8 +261,8 @@ def report(source, destination, *, run_info=None, quiet=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--in", dest="source", type=Path, required=True)
-    parser.add_argument("--out", dest="destination", type=Path, required=True)
+    parser.add_argument("--in", dest="source", type=Path, required=True, help="read the three processed JSON files here")
+    parser.add_argument("--out", dest="destination", type=Path, required=True, help="write the report files here")
     args = parser.parse_args(argv)
     try:
         report(args.source, args.destination)

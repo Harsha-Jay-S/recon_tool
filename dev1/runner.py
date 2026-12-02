@@ -1,4 +1,4 @@
-"""Resolve local configuration and report on saved module artifacts."""
+"""Turn saved DNS, service, URL, and script results into reports."""
 import argparse
 import hashlib
 import ipaddress
@@ -242,30 +242,31 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command", choices=("check", "report", "run", "diff"), nargs="?", default="check",
-        help="check prerequisites (default), build a report, process artifacts, or diff snapshots",
+        help="check inputs (default), run imports, rebuild a report, or compare snapshots",
     )
-    parser.add_argument("--config", type=Path, help="TOML configuration (default: ./recon.toml)")
-    parser.add_argument("--profile", help="select a named TOML profile")
-    parser.add_argument("--in", dest="input", help="target list")
-    parser.add_argument("--scope", help="scope file")
-    parser.add_argument("--out-dir", help="run or standalone report directory")
-    parser.add_argument("--mode", choices=("audit", "ctf"), help="artifact validation profile")
-    parser.add_argument("--artifacts", help="directory with dev2, dev3, and dev4 JSON or JSONL artifacts")
-    parser.add_argument("--health-retries", type=int, help="loopback retries on timeouts and throttling (default: 2)")
-    parser.add_argument("--health-port", type=int, help="add one HTTP check on 127.0.0.1")
-    parser.add_argument("--exclude", help="file of disallowed hosts, domains, and IPv4 ranges")
-    parser.add_argument("--collection", choices=tuple(COLLECTORS), help="select the collection boundary")
-    parser.add_argument("--max-targets", type=int, help="maximum distinct targets in an ordinary run (default: 100000)")
-    parser.add_argument("--stream-targets", action="store_true", help="stream scope validation with check")
-    parser.add_argument("--strict-hash", action="store_true", help="include parser source hashes in checkpoint validation")
-    parser.add_argument("--resume", metavar="RUN_ID", help="continue a saved-artifact run in out_dir")
-    parser.add_argument("--baseline", type=Path, help="snapshot.json from the earlier run (diff)")
-    parser.add_argument("--diff-format", choices=("json", "markdown", "text"), default="json")
-    parser.add_argument("--expiry-days", type=int, default=30, help="certificate expiry window in diff")
-    parser.add_argument("--candidate", type=Path, help="snapshot.json from the newer run (diff)")
+    parser.add_argument("--config", type=Path, help="read TOML from this file (default: ./recon.toml)")
+    parser.add_argument("--profile", help="use this named TOML profile")
+    parser.add_argument("--in", dest="input", help="read targets from this file")
+    parser.add_argument("--scope", help="read allowed hosts, IPs, and ranges from this file")
+    parser.add_argument("--out-dir", help="save new runs here or read processed files here with report")
+    parser.add_argument("--mode", choices=("audit", "ctf"), help="choose audit or ctf rules for saved results")
+    parser.add_argument("--artifacts", help="read saved DNS, service, URL, and script files from this folder")
+    parser.add_argument("--health-retries", type=int, help="retry local timeouts or HTTP 429/503 0 to 2 times (default: 2)")
+    parser.add_argument("--health-port", type=int, help="check HTTP on this port at 127.0.0.1")
+    parser.add_argument("--exclude", help="block hosts, domains, and IP ranges from this file")
+    parser.add_argument("--collection", choices=tuple(COLLECTORS), help="read saved files only or add a local HTTP check")
+    parser.add_argument("--max-targets", type=int, help="limit distinct targets per run (default: 100000)")
+    parser.add_argument("--stream-targets", action="store_true", help="check scope line by line without running imports")
+    parser.add_argument("--strict-hash", action="store_true", help="check parser source hashes when saving or resuming a run")
+    parser.add_argument("--resume", metavar="RUN_ID", help="resume an unfinished artifact run in out_dir")
+    parser.add_argument("--baseline", type=Path, help="compare against this earlier snapshot.json")
+    parser.add_argument("--diff-format", choices=("json", "markdown", "text"), default="json",
+                        help="choose the format for diff output (default: json)")
+    parser.add_argument("--expiry-days", type=int, default=30, help="flag certificates expiring within this many days (default: 30)")
+    parser.add_argument("--candidate", type=Path, help="compare this newer snapshot.json with the baseline")
     verbosity = parser.add_mutually_exclusive_group()
-    verbosity.add_argument("--quiet", action="store_true", help="suppress progress output")
-    verbosity.add_argument("--verbose", action="store_true", help="show per-stage activity on stderr")
+    verbosity.add_argument("--quiet", action="store_true", help="hide progress messages")
+    verbosity.add_argument("--verbose", action="store_true", help="show what each run stage does on stderr")
     args = parser.parse_args(argv)
     if args.stream_targets and args.command != "check":
         parser.error("--stream-targets requires check")

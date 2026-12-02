@@ -1,4 +1,4 @@
-"""Produce Dev4 output from saved URL lists and JavaScript files."""
+"""Read saved URLs and scripts and write Dev4 JSON."""
 import argparse
 import json
 from pathlib import Path
@@ -26,11 +26,11 @@ def main(argv=None):
     from dev1.pipeline import load_rows
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--in", dest="input", required=True, type=Path)
-    parser.add_argument("--scope", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--mode", choices=("audit", "ctf"), required=True)
-    parser.add_argument("--artifact", required=True, type=Path)
+    parser.add_argument("--in", dest="input", required=True, type=Path, help="read targets from this file")
+    parser.add_argument("--scope", required=True, type=Path, help="read allowed hosts, IPs, and ranges from this file")
+    parser.add_argument("--out", required=True, type=Path, help="write results to this JSON file")
+    parser.add_argument("--mode", choices=("audit", "ctf"), required=True, help="choose audit or ctf rules")
+    parser.add_argument("--artifact", required=True, type=Path, help="read the saved URL and script list from this file")
     args = parser.parse_args(argv)
     try:
         targets, _, _ = preflight(args.input, args.scope, args.mode)
