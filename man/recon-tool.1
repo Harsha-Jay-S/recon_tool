@@ -26,8 +26,8 @@ The command opens the artifact files to verify readability.
 .TP
 .B run
 Process all three input artifacts. Print the new run directory under out_dir.
-The three processed artifacts, report/report.json, report/report.md and
-report/run-meta.json are written there on success. The manifest records
+The report directory includes report.txt, JSON, CSV, Markdown, and the run
+manifest. The terminal shows up to 20 hosts. Read report.txt for all hosts. The manifest records
 input and report hashes, stage status, and elapsed time for the three input stages. A failed stage writes
 failure.json with its name and diagnostic when the run directory is writable.
 .TP
@@ -199,7 +199,7 @@ The corresponding TOML key is exclude. Exclusions take precedence over
 allowlist matches.
 .TP
 .B \-\-quiet
-Suppress progress output. Result data for check and diff and error
+Suppress progress and the terminal preview. The text report is still saved. Result data for check and diff and error
 messages remain available.
 .TP
 .B \-\-verbose

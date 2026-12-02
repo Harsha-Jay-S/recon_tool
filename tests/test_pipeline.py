@@ -128,6 +128,53 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(health["http"]["status"], 204)
         self.assertEqual(health["source_tool"], "loopback HTTP health check")
 
+    def test_report_text_shows_deduplicated_ipv6_service_and_cleans_untrusted_text(self):
+        source = self.root / "processed"
+        source.mkdir()
+        host = "app.example.test"
+        service = {"host": host, "ip": "2001:db8::8", "port": 443,
+                   "service": "\x1b[31mhttps\x1b[0m", "http": {}, "dirs": []}
+        for filename, records in (
+            ("passive-results.json", [{"host": host, "ips": ["192.0.2.8", "2001:db8::8"]}]),
+            ("active-results.json", [service, service]),
+            ("api-findings.json", [{"host": host, "urls": ["/a\r\n\x1b[2Jb"]}]),
+        ):
+            (source / filename).write_text(json.dumps(records))
+        result = self.invoke("--out-dir", str(source), command="report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bundle = source / "report"
+        report = (bundle / "report.txt").read_text()
+        self.assertIn(report, result.stdout)
+        self.assertIn("app.example.test (192.0.2.8, 2001:db8::8)", report)
+        self.assertIn("ADDRESS", report)
+        self.assertRegex(report, r"443/tcp +https +— +2001:db8::8")
+        self.assertEqual(report.count("443/tcp"), 1)
+        self.assertIn("  /a  b", report)
+        self.assertNotIn("\x1b", report)
+        self.assertNotIn("\r", report)
+        meta = json.loads((bundle / "run-meta.json").read_bytes())
+        self.assertEqual(meta["reports"]["report.txt"],
+                         hashlib.sha256((bundle / "report.txt").read_bytes()).hexdigest())
+
+    def test_report_preview_limit_empty_and_quiet(self):
+        for name in ("dev2.json", "dev3.json", "dev4.json"):
+            self.save(name, [])
+        empty = self.invoke("--quiet")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(empty.stdout, "")
+        [empty_dir] = list((self.root / "out").iterdir())
+        self.assertIn("No saved host observations.", (empty_dir / "report/report.txt").read_text())
+        hosts = [f"host-{index:02d}.example.test" for index in range(21)]
+        (self.root / "targets.txt").write_text("\n".join(hosts) + "\n")
+        (self.root / "scope.txt").write_text("example.test\n")
+        self.save("dev2.json", [{"host": host, "ips": [], "discovered": True} for host in hosts])
+        result = self.invoke()
+        path = self.run_directory(result) / "report/report.txt"
+        self.assertIn(hosts[19], result.stdout)
+        self.assertNotIn(hosts[20], result.stdout)
+        self.assertIn("Showing 20 of 21 hosts.", result.stdout)
+        self.assertIn(hosts[20], path.read_text())
+
     def test_preflight_rejects_invalid_input(self):
         path = self.root / "targets.txt"
         for value, message in (

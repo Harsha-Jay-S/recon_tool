@@ -18,7 +18,7 @@ from dev3.artifacts import invalid_service_field, ip_literal, strings
 from dev3.scope import normalized_name
 
 from dev5.snapshot import snapshot
-from dev5.render import ANSI, terminal_text
+from dev5.render import ANSI, TERMINAL_HOST_LIMIT, host_report_blocks, terminal_text
 
 REPORT_FORMAT_VERSION = 2
 
@@ -223,7 +223,8 @@ def report(source, destination, *, run_info=None, quiet=False):
 
     canonical = snapshot(records)
     destination.mkdir(parents=True, exist_ok=True)
-    exports = ("report.json", "report.md", "report.csv", "snapshot.json")
+    exports = ("report.json", "report.md", "report.txt", "report.csv", "snapshot.json")
+    preview = []
     with (destination / ".report.lock").open("a") as lock, TemporaryDirectory(
         dir=destination
     ) as temporary:
@@ -247,10 +248,16 @@ def report(source, destination, *, run_info=None, quiet=False):
                     writer.writerow(csv_row(kind, host, parts[0], "", ""))
                 else:
                     writer.writerow(csv_row(kind, host, "", "", " ".join(parts)))
-        meta["reports"] = {
-            name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
-            for name in exports
-        }
+        with (stage / "report.txt").open("w", encoding="utf-8") as stream:
+            blocks = host_report_blocks(records, canonical["entities"], url_count=counts["urls"])
+            for index, block in enumerate(blocks):
+                stream.write(block)
+                if not quiet and index <= TERMINAL_HOST_LIMIT:
+                    preview.append(block)
+        meta["reports"] = {}
+        for name in exports:
+            with (stage / name).open("rb") as stream:
+                meta["reports"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
         (stage / "run-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         fcntl.flock(lock, fcntl.LOCK_EX)
         (destination / "run-meta.json").unlink(missing_ok=True)
@@ -260,8 +267,11 @@ def report(source, destination, *, run_info=None, quiet=False):
         print(terminal_text(f"note: {diagnostic}"), file=sys.stderr)
     if not quiet:
         print(terminal_text(f"wrote report bundle to {destination}"))
-        if sys.stdout.isatty():
-            print(f"{counts['hosts']} hosts, {counts['ports']} ports, {counts['urls']} URLs")
+        print()
+        print("".join(preview), end="")
+        if counts["hosts"] > TERMINAL_HOST_LIMIT:
+            print(f"\nShowing {TERMINAL_HOST_LIMIT} of {counts['hosts']} hosts. Full report at "
+                  f"{terminal_text(str(destination / 'report.txt'))}")
 
 
 def main(argv=None, *, prog=None):

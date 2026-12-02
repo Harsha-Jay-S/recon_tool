@@ -23,7 +23,7 @@ printf '[{"host":"app.example.test","urls":["/health"]}]\n' > "$demo/artifacts/a
 
 recon run --in "$demo/targets.txt" --scope "$demo/scope.txt" \
   --mode audit --artifacts "$demo/artifacts" --out-dir "$demo/out"
-cat "$demo"/out/run-*/report/report.md
+cat "$demo"/out/run-*/report/report.txt
 ```
 
 Expect one host, zero ports, and one URL. The command prints the path to the new run.
@@ -121,7 +121,9 @@ Retry delays have jitter and a five-second ceiling. Use `--health-retries 0` for
 ## Read reports and compare runs
 
 The run contains `passive-results.json`, `active-results.json`, and `api-findings.json`.
-Open its `report/` folder. Compare two saved snapshots with `diff`. No config file is needed for the comparison.
+The terminal shows up to 20 hosts after a run. Open `report/report.txt` for the full host list.
+Use the file to see each host's addresses, saved services, HTTP statuses, and URLs.
+Compare two saved snapshots with `diff`. No config file is needed for the comparison.
 
 ```sh
 recon diff --baseline OLD/report/snapshot.json \
@@ -134,6 +136,7 @@ Expiry checks use supplied dates with time zones.
 
 | File | What it contains |
 | --- | --- |
+| `report.txt` | Full host-by-host report for the terminal |
 | `report.md` | Counts you can share |
 | `report.json` | Findings and original source records |
 | `report.csv` | Finding rows with spreadsheet formula prefixes escaped |
@@ -172,7 +175,7 @@ Completed runs and loopback runs cannot be resumed. Start a fresh run if you hav
 Version-2 checkpoints reuse verified output under the new filenames. Stages with changed hashes run again.
 Existing snapshots still work with `diff`.
 
-Use `--quiet` to hide progress or `--verbose` to see stage activity on stderr.
+Use `--quiet` to hide progress and the terminal preview. It still writes `report.txt`. Use `--verbose` to see stage activity on stderr.
 `check` and JSON `diff` keep their results on stdout.
 
 | Exit code | Meaning |
