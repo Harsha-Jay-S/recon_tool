@@ -238,10 +238,14 @@ def check(values):
     }, indent=2))
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog=None):
+    parser = argparse.ArgumentParser(
+        prog=prog, description=__doc__,
+        epilog=("More commands: recon dns --help, recon analyze --help, recon merge --help."
+                if prog == "recon" else None),
+    )
     parser.add_argument(
-        "command", choices=("check", "report", "run", "diff"), nargs="?", default="check",
+        "command", choices=("check", "report", "run", "diff"), nargs="?",
         help="check inputs (default), run imports, rebuild a report, or compare snapshots",
     )
     parser.add_argument("--config", type=Path, help="read TOML from this file (default: ./recon.toml)")
@@ -249,6 +253,9 @@ def main(argv=None):
     parser.add_argument("--in", dest="input", help="read targets from this file")
     parser.add_argument("--scope", help="read allowed hosts, IPs, and ranges from this file")
     parser.add_argument("--out-dir", help="save new runs here or read processed files here with report")
+    preset = parser.add_mutually_exclusive_group()
+    preset.add_argument("--ctf", metavar="SCOPE_FILE", help="run in ctf mode with this scope file")
+    preset.add_argument("--audit", metavar="SCOPE_FILE", help="run in audit mode with this scope file")
     parser.add_argument("--mode", choices=("audit", "ctf"), help="choose audit or ctf rules for saved results")
     parser.add_argument("--artifacts", help="read saved DNS, service, URL, and script files from this folder")
     parser.add_argument("--health-retries", type=int, help="retry local timeouts or HTTP 429/503 0 to 2 times (default: 2)")
@@ -268,6 +275,15 @@ def main(argv=None):
     verbosity.add_argument("--quiet", action="store_true", help="hide progress messages")
     verbosity.add_argument("--verbose", action="store_true", help="show what each run stage does on stderr")
     args = parser.parse_args(argv)
+    for mode in ("ctf", "audit"):
+        scope = getattr(args, mode)
+        if scope is None:
+            continue
+        if args.command not in (None, "run") or args.mode is not None or args.scope is not None:
+            parser.error(f"--{mode} can be used with run and already sets --mode and --scope")
+        args.command, args.mode, args.scope = "run", mode, scope
+    if args.command is None:
+        args.command = "check"
     if args.stream_targets and args.command != "check":
         parser.error("--stream-targets requires check")
     if args.resume and args.command != "run":

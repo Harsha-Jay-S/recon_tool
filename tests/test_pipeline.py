@@ -60,8 +60,9 @@ class PipelineTest(unittest.TestCase):
         (self.artifacts / name).write_text(json.dumps(data))
 
     def invoke(self, *flags, command="run"):
+        commands = [command] if command is not None else []
         return subprocess.run(
-            [sys.executable, "-B", "-m", "dev1.runner", command, *flags],
+            [sys.executable, "-B", "-m", "dev1.runner", *commands, *flags],
             cwd=self.root, capture_output=True, text=True,
             env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=10,
         )
@@ -71,6 +72,18 @@ class PipelineTest(unittest.TestCase):
         first_line = result.stdout.splitlines()[0]
         self.assertTrue(first_line.startswith("run directory: "))
         return Path(first_line.removeprefix("run directory: "))
+
+    def test_mode_shortcuts_start_a_run_with_the_given_scope(self):
+        (self.root / "scope.txt").rename(self.root / "alternate-scope.txt")
+        for mode in ("ctf", "audit"):
+            with self.subTest(mode=mode):
+                result = self.invoke(f"--{mode}", "alternate-scope.txt", command=None)
+                run = self.run_directory(result)
+                meta = json.loads((run / "report" / "run-meta.json").read_bytes())
+                self.assertEqual(meta["mode"], mode)
+        conflict = self.invoke("--ctf", "alternate-scope.txt", "--mode", "audit", command=None)
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("already sets --mode and --scope", conflict.stderr)
 
     def test_fixture_and_health_check(self):
         with HTTPServer(("127.0.0.1", 0), HealthHandler) as server:

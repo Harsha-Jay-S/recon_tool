@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest .
       - run: python -m pytest -q
       - name: Verify CLI and man page
         run: |
@@ -27,7 +27,10 @@ jobs:
           sudo apt-get install -y groff
           groff -ww -man -Tutf8 man/recon-tool.1 >/dev/null 2>groff-errors
           test ! -s groff-errors
-          python -m dev1.runner --help >cli-help
+          (cd "$(mktemp -d)" && recon --help) >cli-help
+          for command in dns analyze merge; do
+            (cd "$(mktemp -d)" && recon "$command" --help) >/dev/null
+          done
           python - <<'PY'
           import re
           from pathlib import Path

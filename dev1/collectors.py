@@ -46,6 +46,7 @@ FORMATS = {
     },
     "dev3": {"nmap.xml": importers.nmap_xml, "httpx.jsonl": importers.httpx_jsonl},
 }
+STAGE_INPUTS = {"dev2": "dns-results", "dev3": "services", "dev4": "endpoints"}
 IMPORTERS = {name: parser for formats in FORMATS.values() for name, parser in formats.items()}
 
 
@@ -57,13 +58,15 @@ class Collector(Protocol):
 
 class ArtifactCollector:
     def sources(self, directory, stage):
-        canonical = [directory / f"{stage}.{extension}" for extension in ("json", "jsonl")]
+        filenames = (STAGE_INPUTS[stage], stage)
+        canonical = [directory / f"{name}.{extension}" for name in filenames
+                     for extension in ("json", "jsonl")]
         paths = [path for path in canonical if path.is_file()]
         if len(paths) > 1:
-            raise ValueError(f"{directory}: provide only one of {stage}.json or {stage}.jsonl")
+            raise ValueError(f"{directory}: provide one JSON or JSONL file for {filenames[0]}")
         paths.extend(directory / name for name in FORMATS.get(stage, ()) if (directory / name).is_file())
         if not paths:
-            raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]}")
+            raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]} (also accepts {stage}.json)")
         for path in paths:
             if not path.resolve().is_relative_to(directory.resolve()):
                 raise ValueError(f"{path}: artifact is outside the configured directory")

@@ -1,13 +1,19 @@
 .TH RECON-TOOL 1 "November 2026" "recon-tool" "User Commands"
 .SH NAME
-recon-tool \- validate and report on saved reconnaissance artifacts
+recon, recon-tool \- validate and report on saved reconnaissance artifacts
 .SH SYNOPSIS
-.B python3 \-m dev1.runner
+.B recon
 .RI [ check | run | report | diff ]
 .RI [ options ]
+.br
+.B recon \-\-ctf
+.I SCOPE_FILE
+.br
+.B recon \-\-audit
+.I SCOPE_FILE
 .SH DESCRIPTION
 The integrated workflow uses Python 3.11 or newer on Linux.
-Invoke it from the project root, or add the project root to PYTHONPATH.
+Install the command with pip install . from the checkout.
 It uses saved artifacts and optionally checks a single HTTP endpoint on
 127.0.0.1. The stages run in order: DNS normalization, service record
 validation, URL and JavaScript analysis, then report generation.
@@ -31,6 +37,12 @@ write to out_dir/report. To regenerate a particular run, pass its directory
 via \-\-out-dir. This command preserves compatible older processed records
 and logs invalid rows as rejected.
 .SH OPTIONS
+.TP
+.BI \-\-ctf " SCOPE_FILE"
+Run in CTF mode using the supplied scope file. This sets mode and scope.
+.TP
+.BI \-\-audit " SCOPE_FILE"
+Run in audit mode using the supplied scope file. This sets mode and scope.
 .TP
 .BI \-\-config " PATH"
 Read TOML from PATH. The implicit path is recon.toml in the current directory.
@@ -143,14 +155,24 @@ Confirm the output path is writable and has available disk space.
 For completed runs, use the timestamp and hashes in run-meta.json.
 .SH EXAMPLES
 .nf
-python3 \-m dev1.runner check \-\-config recon.toml
-python3 \-m dev1.runner run \-\-profile local
-python3 \-m dev1.runner report \-\-out-dir out/run-EXAMPLE
+recon check \-\-config recon.toml
+recon run \-\-profile local
+recon report \-\-out-dir out/run-EXAMPLE
 .fi
 .SH MODULE COMMANDS
-For artifact normalization or analysis, see --help for the Python modules
-dev2.dev2 and dev4.dev4. For standalone report generation, see --help
-for dev5.merge. Consult the respective module READMEs for format details.
+.TP
+.B recon dns
+Clean up saved DNS records. Run recon dns \-\-help for options.
+.TP
+.B recon analyze
+Read saved URLs and scripts. Run recon analyze \-\-help for options.
+.TP
+.B recon merge
+Build a report from the processed files in a run directory.
+Run recon merge \-\-help for options.
+.PP
+Use dns-results.json, services.json and endpoints.json for new inputs.
+Each also accepts a .jsonl form. Older filenames still work.
 .SH SNAPSHOTS AND RESUME
 Each report also includes report.csv and snapshot.json. Snapshots use
 versioned host, address, service, alias and endpoint identities.

@@ -8,6 +8,8 @@ logs/
 # Python
 __pycache__/
 .venv/
+build/
+*.egg-info/
 
 # Local runner configuration
 recon.toml

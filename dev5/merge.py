@@ -259,8 +259,8 @@ def report(source, destination, *, run_info=None, quiet=False):
             print(f"{counts['hosts']} hosts, {counts['ports']} ports, {counts['urls']} URLs")
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("--in", dest="source", type=Path, required=True, help="read the three processed JSON files here")
     parser.add_argument("--out", dest="destination", type=Path, required=True, help="write the report files here")
     args = parser.parse_args(argv)

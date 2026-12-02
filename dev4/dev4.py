@@ -1,4 +1,4 @@
-"""Read saved URLs and scripts and write Dev4 JSON."""
+"""Read saved URLs and scripts and extract endpoint references."""
 import argparse
 import json
 from pathlib import Path
@@ -21,11 +21,11 @@ def run(targets, mode, scope_file, out, *, rows, directory, hashes=None, errors=
     return 0
 
 
-def main(argv=None):
+def main(argv=None, *, prog=None):
     from dev1.runner import preflight
     from dev1.pipeline import load_rows
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("--in", dest="input", required=True, type=Path, help="read targets from this file")
     parser.add_argument("--scope", required=True, type=Path, help="read allowed hosts, IPs, and ranges from this file")
     parser.add_argument("--out", required=True, type=Path, help="write results to this JSON file")
