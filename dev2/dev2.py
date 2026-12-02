@@ -13,6 +13,8 @@ def normalize(rows, targets):
 
     records = {}
     aliases = {}
+    discovered = set()
+    dns = {}
     notes = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
@@ -26,10 +28,23 @@ def normalize(rows, targets):
         try:
             if not all(isinstance(ip, str) for ip in ips):
                 raise ValueError
-            addresses = {str(ipaddress.IPv4Address(ip)) for ip in ips}
+            addresses = {str(ipaddress.ip_address(ip)) for ip in ips}
+            if any("%" in ip for ip in addresses):
+                raise ValueError
         except ValueError as exc:
-            raise ValueError(f"dev2 row {index} contains an invalid IPv4 address") from exc
+            raise ValueError(f"dev2 row {index} contains an invalid IP address") from exc
         records.setdefault(host, set()).update(addresses)
+        if row.get("discovered") is True:
+            discovered.add(host)
+        observations = row.get("dns", [])
+        if not isinstance(observations, list):
+            raise ValueError(f"dev2 row {index} DNS observations must be an array")
+        for observation in observations:
+            if not isinstance(observation, dict) or not all(
+                isinstance(observation.get(key), str) for key in ("type", "value")
+            ):
+                raise ValueError(f"dev2 row {index} has invalid DNS observations")
+            dns.setdefault(host, set()).add((observation["type"], observation["value"]))
         host_aliases = row.get("aliases", [])
         if not isinstance(host_aliases, list) or not all(isinstance(alias, str) for alias in host_aliases):
             raise ValueError(f"dev2 row {index} aliases must be an array of hostnames")
@@ -45,10 +60,18 @@ def normalize(rows, targets):
             raise ValueError("dev2 aliases must point directly to a canonical host")
         grouped.setdefault(host, []).append(alias)
         records[host].update(records.pop(alias, ()))
+        if alias in discovered:
+            discovered.add(host)
+        if alias in dns:
+            dns.setdefault(host, set()).update(dns.pop(alias))
     result = []
     for host, addresses in sorted(records.items()):
-        if addresses:
+        if addresses or host in discovered or host in dns:
             record = {"host": host, "ips": sorted(addresses), "source_tool": "saved DNS results"}
+            if host in discovered:
+                record["discovered"] = True
+            if host in dns:
+                record["dns"] = [{"type": kind, "value": value} for kind, value in sorted(dns[host])]
             if host in grouped:
                 record["aliases"] = sorted(grouped[host])
             result.append(record)

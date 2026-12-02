@@ -25,14 +25,14 @@ class ModuleContractTest(unittest.TestCase):
 
     def test_dns_rejects_invalid_address_with_record_index(self):
         rows = [{"host": "app.example.test", "ips": [True]}]
-        with self.assertRaisesRegex(ValueError, "row 0.*IPv4"):
+        with self.assertRaisesRegex(ValueError, "row 0.*IP"):
             normalize(rows, {"app.example.test"})
 
     def test_service_rejects_invalid_field_types(self):
         record = {"host": "app.example.test", "ip": "", "port": 443,
                   "service": "https", "http": None, "dirs": []}
         self.assertIsNone(invalid_service_field(record, mode="audit"))
-        for field, value in (("port", True), ("port", 65536), ("ip", "2001:db8::1"),
+        for field, value in (("port", True), ("port", 65536), ("ip", "2001:db8::broken"),
                              ("http", []), ("dirs", ["/fixture"])):
             with self.subTest(field=field, value=value):
                 self.assertEqual(invalid_service_field({**record, field: value}), field)

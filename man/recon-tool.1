@@ -39,12 +39,12 @@ Read TOML from PATH. The implicit path is recon.toml in the current directory.
 Select a named TOML profile.
 .TP
 .BI \-\-in " PATH"
-Read newline-separated hostnames, IPv4 addresses or IPv4 CIDRs.
-The runner accepts up to 1,024 distinct targets and bounds range expansion.
+Read newline-separated hostnames, IPv4 or IPv6 addresses and CIDRs. The default target
+limit is 100,000 and the runner bounds range expansion.
 .TP
 .BI \-\-scope " PATH"
 Read scope entries from PATH. A hostname entry authorizes the hostname
-and its subdomains. IPv4 addresses and CIDRs are also accepted.
+and its subdomains. IPv4 and IPv6 addresses and CIDRs are accepted.
 Input and scope files support # comments.
 .TP
 .BI \-\-out-dir " PATH"
@@ -91,12 +91,12 @@ All input files contain JSON. Supply an empty array for a valid stage with
 zero observations. Every input record host must be in the target list.
 .TP
 .B dev2.json
-Array of objects with host and ips (an array of IPv4 string values).
+Array of objects with host and ips (an array of IPv4 or IPv6 string values).
 The upstream {"results": [...]} wrapper is also accepted. An unresolved
 host is recorded in diagnostics and omitted from normalized records.
 .TP
 .B dev3.json
-Array of objects with host, ip (an IPv4 string or empty), port (integer
+Array of objects with host, ip (an IP address string or empty), port (integer
 1 through 65535), service (string), http (object or null), and dirs
 (array of strings). Empty dirs are required in audit and whenever http
 is null. Optional banner and source_tool are strings. Optional http.tech
@@ -171,7 +171,7 @@ TOML accepts the same values in collection. A loopback check requires
 health_port. Existing health_port-only configurations still select loopback.
 .TP
 .BI \-\-exclude " PATH"
-Read explicit excluded hostnames, domains and IPv4 ranges, one per line.
+Read explicit excluded hostnames, domains and IP ranges, one per line.
 The corresponding TOML key is exclude. Exclusions take precedence over
 allowlist matches.
 .TP
@@ -202,7 +202,7 @@ bounded jitter and honors Retry-After up to five seconds.
 .B \-\-stream-targets
 Use with check to validate a target file incrementally. Output counts
 include duplicate entries and the command sends zero network requests.
-Normal runs retain the 1024 distinct target limit and IPv4 IP schema.
+Normal runs use the configured distinct target limit and dual-stack schema.
 .TP
 .B \-\-strict-hash
 Include parser implementation hashes in the checkpoint stage signature.
@@ -211,3 +211,22 @@ The stage contract version and artifact integrity hashes apply in all modes.
 SIGINT and SIGTERM finish the current local stage, then return 130 or 143,
 respectively. Resume an incomplete artifact run by passing its run ID.
 Version-1 checkpoints require a fresh run. Snapshot versioning is separate.
+
+.SH OFFLINE IMPORTS AND DIFF REPORTS
+Besides the canonical JSON and JSONL stage files, use subfinder.txt or
+subfinder.jsonl and amass.txt or amass.jsonl for discovered names.
+Use dns.json or dns.jsonl with name, type and value fields.
+Use nmap.xml and httpx.jsonl for saved service observations.
+External DTD and entity declarations are rejected. Imported URLs are data.
+.TP
+.BI \-\-max-targets " COUNT"
+Set the maximum number of distinct targets in an ordinary run.
+The default is 100000. TOML uses max_targets. Reporting currently holds the
+normalized findings in memory.
+.TP
+.BI \-\-diff-format " json|markdown|text"
+Select structured JSON, Markdown summaries or terminal text.
+.TP
+.BI \-\-expiry-days " DAYS"
+Review supplied certificate expiry dates within this many days.
+The default is 30. An already expired certificate is marked high attention.

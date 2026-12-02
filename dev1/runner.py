@@ -11,11 +11,12 @@ from pathlib import Path
 from dev1.collectors import COLLECTORS, collector_for, read_bounded
 from dev3.scope import _load_scope, check_targets, is_in_scope, normalized_name
 from dev5.merge import MODULES, report
+from dev5.render import markdown_cell, terminal_text
 
 PATH_FIELDS = {"input", "scope", "out_dir", "artifacts", "exclude"}
 REQUIRED = {"input", "scope", "out_dir", "mode"}
-FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection"}
-MAX_TARGETS = 1024
+FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection", "max_targets"}
+MAX_TARGETS = 100_000
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +29,11 @@ def settings_table(values, label, base):
         field = f"{label}.{key}"
         if key not in FIELDS:
             raise ValueError(f"unknown setting {field}")
+        if key == "max_targets":
+            if type(value) is not int or not 1 <= value <= 1_000_000:
+                raise ValueError(f"{field} must be between 1 and 1000000")
+            result[key] = value
+            continue
         if key == "health_retries":
             if type(value) is not int or not 0 <= value <= 2:
                 raise ValueError(f"{field} must be 0, 1, or 2")
@@ -99,25 +105,25 @@ def iter_targets(input_path, *, max_range):
             if not target:
                 continue
             if "/" in target:
-                network = ipaddress.IPv4Network(target, strict=False)
+                network = ipaddress.ip_network(target, strict=False)
                 if network.num_addresses > max_range:
                     raise ValueError(f"input range exceeds {max_range} addresses")
                 yield from map(str, network.hosts())
             else:
                 target = normalized_name(target)
-                if len(target) > 253 or not all(
+                if ":" not in target and (len(target) > 253 or not all(
                     HOST_LABEL.fullmatch(label) for label in target.split(".")
-                ):
-                    raise ValueError("input contains an invalid IPv4 address or hostname")
+                )):
+                    raise ValueError("input contains an invalid IP address or hostname")
                 yield target
 
 
-def preflight(input_path, scope_path, mode):
+def preflight(input_path, scope_path, mode, *, max_targets=MAX_TARGETS):
     targets = {}
-    for target in iter_targets(input_path, max_range=MAX_TARGETS):
+    for target in iter_targets(input_path, max_range=max_targets):
         targets[target] = None
-        if len(targets) > MAX_TARGETS:
-            raise ValueError(f"input exceeds {MAX_TARGETS} distinct targets")
+        if len(targets) > max_targets:
+            raise ValueError(f"input exceeds {max_targets} distinct targets")
     if not targets:
         raise ValueError("input contains no targets")
     scope = read_bounded(scope_path, 1024 * 1024)
@@ -132,15 +138,23 @@ def exclusion_rules(path):
     names = set()
     networks = []
     for index, line in enumerate(read_bounded(path, 1024 * 1024).decode("utf-8").splitlines(), 1):
-        entry = normalized_name(line.split("#", 1)[0].strip())
+        entry = line.split("#", 1)[0].strip()
         if not entry:
             continue
         if "/" in entry:
             try:
-                networks.append(ipaddress.IPv4Network(entry, strict=False))
+                networks.append(ipaddress.ip_network(entry, strict=False))
             except ValueError as exc:
-                raise ValueError(f"{path}:{index}: invalid IPv4 exclusion range") from exc
-        elif len(entry) <= 253 and all(HOST_LABEL.fullmatch(label) for label in entry.removeprefix("*.").split(".")):
+                raise ValueError(f"{path}:{index}: invalid IP exclusion range") from exc
+            continue
+        entry = normalized_name(entry)
+        try:
+            ipaddress.ip_address(entry)
+        except ValueError:
+            is_address = False
+        else:
+            is_address = True
+        if is_address or (len(entry) <= 253 and all(HOST_LABEL.fullmatch(label) for label in entry.removeprefix("*.").split("."))):
             names.add(entry)
         else:
             raise ValueError(f"{path}:{index}: invalid exclusion host")
@@ -151,7 +165,7 @@ def check_exclusions(targets, rules):
     names, networks = rules
     for target in targets:
         try:
-            address = ipaddress.IPv4Address(target)
+            address = ipaddress.ip_address(target)
         except ValueError:
             address = None
         labels = target.split(".")
@@ -166,7 +180,8 @@ def check_exclusions(targets, rules):
 
 
 def prepare_run(values):
-    targets, notes, scope_hash = preflight(values["input"], values["scope"], "audit")
+    targets, notes, scope_hash = preflight(values["input"], values["scope"], "audit",
+                                           max_targets=values.get("max_targets", MAX_TARGETS))
     if "exclude" in values:
         check_exclusions(targets, exclusion_rules(values["exclude"]))
     collector = collector_for(values)
@@ -181,9 +196,9 @@ def prepare_run(values):
     if not directory.is_dir():
         raise ValueError(f"artifact directory does not exist or is not a directory: {directory}")
     for name in MODULES:
-        path = collector.source(directory, Path(name).stem)
-        with path.open("rb"):
-            pass
+        for path in collector.sources(directory, Path(name).stem):
+            with path.open("rb"):
+                pass
     if port is not None and "127.0.0.1" not in targets:
         raise ValueError("health_port requires 127.0.0.1 in input and scope")
     return targets, scope_hash
@@ -240,10 +255,13 @@ def main(argv=None):
     parser.add_argument("--health-port", type=int, help="add one HTTP check on 127.0.0.1")
     parser.add_argument("--exclude", help="file of disallowed hosts, domains, and IPv4 ranges")
     parser.add_argument("--collection", choices=tuple(COLLECTORS), help="select the collection boundary")
+    parser.add_argument("--max-targets", type=int, help="maximum distinct targets in an ordinary run (default: 100000)")
     parser.add_argument("--stream-targets", action="store_true", help="stream scope validation with check")
     parser.add_argument("--strict-hash", action="store_true", help="include parser source hashes in checkpoint validation")
     parser.add_argument("--resume", metavar="RUN_ID", help="continue a saved-artifact run in out_dir")
     parser.add_argument("--baseline", type=Path, help="snapshot.json from the earlier run (diff)")
+    parser.add_argument("--diff-format", choices=("json", "markdown", "text"), default="json")
+    parser.add_argument("--expiry-days", type=int, default=30, help="certificate expiry window in diff")
     parser.add_argument("--candidate", type=Path, help="snapshot.json from the newer run (diff)")
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("--quiet", action="store_true", help="suppress progress output")
@@ -257,12 +275,30 @@ def main(argv=None):
         parser.error("--baseline and --candidate require diff")
     try:
         if args.command == "diff":
-            from dev5.snapshot import compare, read_snapshot
+            from dev5.snapshot import classify, compare, read_snapshot
 
             if args.baseline is None or args.candidate is None:
                 raise ValueError("diff requires --baseline and --candidate snapshot files")
-            print(json.dumps(compare(read_snapshot(args.baseline), read_snapshot(args.candidate)),
-                             indent=2, sort_keys=True))
+            if not 0 <= args.expiry_days <= 3650:
+                raise ValueError("--expiry-days must be between 0 and 3650")
+            before, after = read_snapshot(args.baseline), read_snapshot(args.candidate)
+            result = classify(compare(before, after), after, expiry_days=args.expiry_days)
+            if args.diff_format == "json":
+                print(json.dumps(result, indent=2, sort_keys=True))
+            elif args.diff_format == "markdown":
+                print("# Snapshot diff\n\n| Category | Count |\n| --- | ---: |")
+                for name, count in result["summary"].items():
+                    print(f"| {markdown_cell(name)} | {count} |")
+                print("\n| Attention | Category | Finding |\n| --- | --- | --- |")
+                for event in result["events"]:
+                    print("| " + " | ".join(markdown_cell(event[key]) for key in
+                                              ("attention", "category", "id")) + " |")
+            else:
+                print("Snapshot diff")
+                for name, count in result["summary"].items():
+                    print(f"{name}: {count}")
+                for event in result["events"]:
+                    print(terminal_text(f"{event['attention']}: {event['category']}: {event['id']}"))
             return 0
         values = resolve(args)
         if args.command == "check":
@@ -282,7 +318,7 @@ def main(argv=None):
                                verbose=args.verbose, strict_hash=args.strict_hash,
                                interrupted=interrupted)
     except (OSError, ValueError, RuntimeError) as exc:
-        parser.error(str(exc))
+        parser.error(terminal_text(str(exc)))
     return 0
 
 

@@ -138,8 +138,8 @@ renders aggregate statistics, and CSV escapes spreadsheet formula prefixes.
 Scope and exclusions accept IDN names and wildcard domains. An entry
 `*.example.test` matches subdomains of `example.test`. For large local
 inventories, run `check --stream-targets` to count scoped target entries
-without retaining them or using the network. Normal artifact runs still
-cap distinct targets at 1024 and use IPv4 in their IP schema.
+without retaining them or using the network. Ordinary runs accept IPv4 and IPv6 and default to 100,000 distinct
+targets. Override the limit with `--max-targets` or TOML `max_targets`.
 
 On SIGINT or SIGTERM, the runner finishes the current local stage, saves
 its checkpoint, and exits with 130 or 143. A resumed stage checks its
@@ -148,3 +148,39 @@ and output hashes. `--strict-hash` also includes parser implementation
 hashes. Referenced JavaScript file hashes always protect input integrity.
 Version-1 checkpoints require a fresh run. Completed report snapshots
 remain compatible.
+
+### Import saved exports from other tools
+
+Place exports in the configured `artifacts` directory. A stage can combine
+its canonical input with recognized exports. Include imported host identities
+and any addresses used as host identities in the target file and scope.
+
+| Stage | Recognized additional files |
+| --- | --- |
+| Dev2 | `subfinder.txt`, `subfinder.jsonl`, `amass.txt`, `amass.jsonl`, `dns.json`, `dns.jsonl` |
+| Dev3 | `nmap.xml`, `httpx.jsonl` |
+| Dev4 | `dev4.json` or `dev4.jsonl` with saved URLs and scripts |
+
+Discovery JSONL records use `host` or `name`. DNS exports use `name`,
+`type`, and `value` and support A, AAAA, CNAME, MX, TXT and NS. Nmap XML
+imports open service observations. The parser permits the inert
+`<!DOCTYPE nmaprun>` declaration and rejects complex DTDs and entities.
+The httpx importer uses saved HTTP(S) URLs, status, TLS metadata where
+present and selected response headers. It never contacts an imported URL.
+
+IPv4 and IPv6 addresses are normalized before matching. Imported IP-only
+service observations join to the named asset when the address match is
+unambiguous. TCP identities remain compatible with older snapshots.
+Non-TCP observations include their transport in the identity.
+
+Use `diff --diff-format markdown` for a shareable summary or
+`--diff-format text` for terminal output. JSON is the default and includes
+added, removed, changed, classified events, and summary counts. Set the TLS
+expiry review window with `--expiry-days DAYS`. Only supplied, timezone-aware
+certificate expiry dates are evaluated.
+
+An ordinary run has been tested with 10,000 host observations. Parsers use
+capped inputs. Correlation, snapshot comparison, and report generation still
+materialize records in memory, so `--max-targets` is an input guard and
+does not establish a fixed peak RAM budget. All optional live checks use the
+existing fixed loopback endpoint.

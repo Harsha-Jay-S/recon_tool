@@ -1,5 +1,6 @@
 """Run the supplied-artifact workflow in an isolated output directory."""
 import fcntl
+from hashlib import sha256
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -15,10 +16,11 @@ from dev3.artifacts import normalize_banner
 from dev3.scope import normalized_name
 from dev4.analysis import analyze
 from dev5.merge import invalid_field, report
+from dev5.render import terminal_text
 
 STAGE_CONTRACTS = {
-    "dev2": (1, "dev2/dev2.py"),
-    "dev3": (1, "dev3/artifacts.py"),
+    "dev2": (2, "dev2/dev2.py"),
+    "dev3": (2, "dev3/artifacts.py"),
     "dev4": (1, "dev4/analysis.py"),
 }
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,9 +137,14 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             start = perf_counter()
             name = f"{stage}.json"
             output = run_dir / name
-            source = collector.source(directory, stage)
-            rows, source_hash = collector.collect(source, dev2=wrapped)
-            hashes[source.name] = source_hash
+            rows = []
+            source_fingerprints = []
+            for source in collector.sources(directory, stage):
+                observed, fingerprint = collector.collect(source, dev2=wrapped)
+                hashes[source.name] = fingerprint
+                source_fingerprints.append(f"{source.name}:{fingerprint}")
+                rows.extend(observed)
+            source_hash = sha256("\n".join(source_fingerprints).encode()).hexdigest()
             saved = state["stages"].get(stage)
             if resume and reusable(saved, source_hash, output, directory, signature):
                 reused.append(stage)
@@ -154,7 +161,7 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             notes.extend(saved["notes"])
             if not quiet:
                 for note in saved["notes"]:
-                    print(f"note: {note}", file=sys.stderr)
+                    print(terminal_text(f"note: {note}"), file=sys.stderr)
             status[stage] = "ok"
             stage_seconds[stage] = round(perf_counter() - start, 6)
             if verbose:
@@ -181,7 +188,7 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             code = "FILE_IO"
         else:
             code = "INVALID_ARTIFACT" if stage != "dev5" else "REPORT_FAILED"
-        print(f"{stage} [{code}]: {exc}", file=sys.stderr)
+        print(terminal_text(f"{stage} [{code}]: {exc}"), file=sys.stderr)
         try:
             write_json(run_dir / "failure.json", {"stages": status, "code": code, "error": str(exc)})
         except OSError as log_error:

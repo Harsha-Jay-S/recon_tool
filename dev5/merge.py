@@ -13,9 +13,11 @@ from tempfile import TemporaryDirectory
 if __name__ == "__main__" and not __package__:
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
-from dev3.artifacts import invalid_service_field, ipv4, strings
+from dev3.artifacts import invalid_service_field, ip_literal, strings
+from dev3.scope import normalized_name
 
 from dev5.snapshot import snapshot
+from dev5.render import ANSI, terminal_text
 
 MODULES = ("dev2.json", "dev3.json", "dev4.json")
 
@@ -28,12 +30,31 @@ def invalid_field(name, record, *, mode=None):
         any(char.isspace() or not char.isprintable() for char in host)
     ):
         return "host"
+    try:
+        normalized_name(host)
+    except ValueError:
+        return "host"
     if name == "dev2.json":
         ips = record.get("ips")
-        if not isinstance(ips, list) or not ips or not all(map(ipv4, ips)):
+        if not isinstance(ips, list) or not all(map(ip_literal, ips)) or (
+            not ips and record.get("discovered") is not True and not record.get("dns")
+        ):
             return "ips"
-        if "aliases" in record and not strings(record["aliases"]):
-            return "aliases"
+        observations = record.get("dns", [])
+        if not isinstance(observations, list) or not all(
+            isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("type", "value"))
+            for item in observations
+        ):
+            return "dns"
+        if "aliases" in record:
+            if not strings(record["aliases"]):
+                return "aliases"
+            try:
+                for alias in record["aliases"]:
+                    if not normalized_name(alias):
+                        return "aliases"
+            except ValueError:
+                return "aliases"
     elif name == "dev3.json":
         field = invalid_service_field(record, mode=mode)
         if field:
@@ -89,18 +110,22 @@ def merge(inputs, diagnostics):
     candidates = defaultdict(set)
     for row in inputs["dev2.json"]:
         for alias in row.get("aliases", []):
-            candidates[alias.lower().rstrip(".")].add(row["host"].lower().rstrip("."))
+            candidates[normalized_name(alias)].add(normalized_name(row["host"]))
     aliases = {
         alias: next(iter(owners)) for alias, owners in candidates.items()
         if len(owners) == 1 and not owners.intersection(candidates)
     }
+    for row in inputs["dev3.json"]:
+        host = normalized_name(row["host"])
+        if row["ip"] and not ip_literal(host):
+            by_ip[normalized_name(row["ip"])].add(aliases.get(host, host))
     for name in MODULES:
         for row in inputs[name]:
-            host = row["host"].lower().rstrip(".")
+            host = normalized_name(row["host"])
             host = aliases.get(host, host)
             notes = []
-            if name == "dev3.json" and host not in hosts and ipv4(host):
-                ip_owners = by_ip[row["ip"] or host]
+            if name == "dev3.json" and host not in hosts and ip_literal(host):
+                ip_owners = by_ip[normalized_name(row["ip"] or host)]
                 if len(ip_owners) == 1:
                     host = next(iter(ip_owners))
                     notes.append("joined on ip")
@@ -114,28 +139,37 @@ def merge(inputs, diagnostics):
             item["notes"].extend(notes)
             if name == "dev2.json":
                 for ip in row["ips"]:
-                    by_ip[ip].add(host)
-                item["ips"].extend(row["ips"])
+                    address = normalized_name(ip)
+                    by_ip[address].add(host)
+                    item["ips"].append(address)
             elif name == "dev3.json":
                 if row["ip"]:
-                    item["ips"].append(row["ip"])
-                item["ports"].append({"port": row["port"], "service": row["service"]})
-                item["tech"].extend((row["http"] or {}).get("tech", []))
+                    item["ips"].append(normalized_name(row["ip"]))
+                item["ports"].append({"port": row["port"], "service": row["service"],
+                                      **({"protocol": row["protocol"]} if row.get("protocol", "tcp") != "tcp" else {})})
+                http = row["http"] or {}
+                item["tech"].extend(http.get("tech", []))
+                path = http.get("path")
+                if isinstance(path, str) and path.startswith("/") and not path.startswith("//"):
+                    item["urls"].append(path)
             else:
                 item["urls"].extend(row["urls"])
     for item in hosts.values():
         for key in ("ips", "tech", "urls", "notes"):
             item[key] = sorted(set(item[key]))
         item["ports"] = [
-            {"port": port, "service": service}
-            for port, service in sorted({(row["port"], row["service"]) for row in item["ports"]})
+            {"port": port, "service": service, **({"protocol": protocol} if protocol != "tcp" else {})}
+            for port, service, protocol in sorted({
+                (row["port"], row["service"], row.get("protocol", "tcp")) for row in item["ports"]
+            })
         ]
     return [hosts[key] for key in sorted(hosts)]
 
 
 def csv_row(*fields):
     # Spreadsheets may evaluate imported strings beginning with these characters.
-    return tuple("'" + value if isinstance(value, str) and value.startswith(
+    fields = (ANSI.sub("", value) if isinstance(value, str) else value for value in fields)
+    return tuple("'" + value if isinstance(value, str) and value.lstrip(" ").startswith(
         ("=", "+", "-", "@", "\t", "\r", "\n")
     ) else value for value in fields)
 
@@ -201,11 +235,13 @@ def report(source, destination, *, run_info=None, quiet=False):
             for identity, details in canonical["entities"].items():
                 kind, host, *parts = json.loads(identity)
                 if kind == "service":
-                    writer.writerow(csv_row(kind, host, *parts, " ".join(details["services"])))
+                    address, port, *protocol = parts
+                    detail = " ".join([*protocol, *details["services"]])
+                    writer.writerow(csv_row(kind, host, address, port, detail))
                 elif kind == "ip":
                     writer.writerow(csv_row(kind, host, parts[0], "", ""))
                 else:
-                    writer.writerow(csv_row(kind, host, "", "", parts[0] if parts else ""))
+                    writer.writerow(csv_row(kind, host, "", "", " ".join(parts)))
         meta["reports"] = {
             name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
             for name in exports
@@ -216,9 +252,9 @@ def report(source, destination, *, run_info=None, quiet=False):
         for name in (*exports, "run-meta.json"):
             (stage / name).replace(destination / name)
     for diagnostic in diagnostics:
-        print(f"note: {diagnostic}", file=sys.stderr)
+        print(terminal_text(f"note: {diagnostic}"), file=sys.stderr)
     if not quiet:
-        print(f"wrote report bundle to {destination}")
+        print(terminal_text(f"wrote report bundle to {destination}"))
         if sys.stdout.isatty():
             print(f"{counts['hosts']} hosts, {counts['ports']} ports, {counts['urls']} URLs")
 
@@ -231,7 +267,7 @@ def main(argv=None):
     try:
         report(args.source, args.destination)
     except (ValueError, OSError) as exc:
-        parser.error(str(exc))
+        parser.error(terminal_text(str(exc)))
     return 0
 
 

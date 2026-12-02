@@ -113,7 +113,7 @@ class PipelineTest(unittest.TestCase):
     def test_preflight_rejects_invalid_input(self):
         path = self.root / "targets.txt"
         for value, message in (
-            ("192.0.0.0/16\n", "exceeds"),
+            ("192.0.0.0/12\n", "exceeds"),
             ("outside.example.test\n", "out of scope"),
         ):
             with self.subTest(value=value):
@@ -173,7 +173,7 @@ class PipelineTest(unittest.TestCase):
                              hashlib.sha256((bundle / "report.json").read_bytes()).hexdigest())
         with input_file.open("a") as stream:
             stream.write("extra.example.test\n")
-        self.assertEqual(self.invoke().returncode, 2)
+        self.assertEqual(self.invoke("--max-targets", "1024").returncode, 2)
 
     def test_check_and_run_agree_on_prerequisites(self):
         for command in ("check", "run"):

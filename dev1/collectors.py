@@ -3,6 +3,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from typing import Protocol
+from functools import partial
+
+from dev1 import importers
 
 ARTIFACT_LIMIT = 16 * 1024 * 1024
 
@@ -19,13 +22,7 @@ def load_rows(path, *, dev2=False):
     raw = read_bounded(path, ARTIFACT_LIMIT)
     try:
         if path.suffix == ".jsonl":
-            rows = []
-            for index, line in enumerate(raw.splitlines(), 1):
-                if line.strip():
-                    try:
-                        rows.append(json.loads(line))
-                    except (ValueError, RecursionError):
-                        raise ValueError(f"invalid JSONL on line {index}") from None
+            rows = list(importers.json_lines(raw))
         else:
             rows = json.loads(raw)
     except (ValueError, RecursionError) as exc:
@@ -38,27 +35,50 @@ def load_rows(path, *, dev2=False):
     return rows, sha256(raw).hexdigest()
 
 
+FORMATS = {
+    "dev2": {
+        "subfinder.txt": importers.discovered_hosts,
+        "subfinder.jsonl": partial(importers.discovered_hosts, jsonl=True),
+        "amass.txt": importers.discovered_hosts,
+        "amass.jsonl": partial(importers.discovered_hosts, jsonl=True),
+        "dns.json": importers.dns_records,
+        "dns.jsonl": partial(importers.dns_records, jsonl=True),
+    },
+    "dev3": {"nmap.xml": importers.nmap_xml, "httpx.jsonl": importers.httpx_jsonl},
+}
+IMPORTERS = {name: parser for formats in FORMATS.values() for name, parser in formats.items()}
+
+
 class Collector(Protocol):
-    def source(self, directory: Path, stage: str) -> Path: ...
+    def sources(self, directory: Path, stage: str) -> tuple[Path, ...]: ...
     def collect(self, path: Path, *, dev2: bool) -> tuple[list, str]: ...
     def health_port(self, values: dict) -> int | None: ...
 
 
 class ArtifactCollector:
-    def source(self, directory, stage):
-        candidates = [directory / f"{stage}.{extension}" for extension in ("json", "jsonl")]
-        paths = [path for path in candidates if path.is_file()]
-        if not paths:
-            raise ValueError(f"required artifact is missing or is not a regular file: {candidates[0]}")
+    def sources(self, directory, stage):
+        canonical = [directory / f"{stage}.{extension}" for extension in ("json", "jsonl")]
+        paths = [path for path in canonical if path.is_file()]
         if len(paths) > 1:
             raise ValueError(f"{directory}: provide only one of {stage}.json or {stage}.jsonl")
-        source = paths[0]
-        if not source.resolve().is_relative_to(directory.resolve()):
-            raise ValueError(f"{source}: artifact is outside the configured directory")
-        return source
+        paths.extend(directory / name for name in FORMATS.get(stage, ()) if (directory / name).is_file())
+        if not paths:
+            raise ValueError(f"required artifact is missing or is not a regular file: {canonical[0]}")
+        for path in paths:
+            if not path.resolve().is_relative_to(directory.resolve()):
+                raise ValueError(f"{path}: artifact is outside the configured directory")
+        if sum(path.stat().st_size for path in paths) > ARTIFACT_LIMIT:
+            raise ValueError(f"{stage} artifacts exceed the {ARTIFACT_LIMIT}-byte stage limit")
+        return tuple(paths)
 
     def collect(self, path, *, dev2):
-        return load_rows(path, dev2=dev2)
+        if path.name not in IMPORTERS:
+            return load_rows(path, dev2=dev2)
+        raw = read_bounded(path, ARTIFACT_LIMIT)
+        try:
+            return list(IMPORTERS[path.name](raw)), sha256(raw).hexdigest()
+        except (ValueError, RecursionError) as exc:
+            raise ValueError(f"{path}: {exc}") from None
 
     def health_port(self, values):
         if values.get("health_port") is not None:
