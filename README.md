@@ -28,18 +28,23 @@ cat "$demo"/out/run-*/report/report.md
 
 Expect one host, zero ports, and one URL. The command prints the path to the new run.
 
-## Use a mode shortcut
+## Choose audit or CTF mode
 
-Set up your config and saved exports as shown below. Then run:
+Set up your config and saved exports as shown below. Use audit for routine reviews and CTF for saved lab findings.
 
 ```sh
-recon --ctf scope.txt
 recon --audit scope.txt
+recon --ctf scope.txt
 ```
 
-Each shortcut starts a run and sets its mode and scope file. Other paths come from `recon.toml` or CLI flags.
-These shortcuts process saved data. They do not launch a live scan.
-Use `recon check`, `recon run`, `recon report`, or `recon diff` for the full commands.
+| Mode | When to use it |
+| --- | --- |
+| `audit` | Review saved inventory and service results. Imported service records must have empty `dirs` arrays. |
+| `ctf` | Review saved lab results that include directory findings. A record with `dirs` still needs an HTTP observation. |
+
+Both modes read your targets, scope, and exclusions first. They then import DNS and service records and analyze saved URLs and scripts. The tool joins the findings and writes reports and a snapshot under `out_dir`.
+
+Both shortcuts process saved data. Neither starts a live scan. Use `recon check` to validate inputs or `recon diff` to compare finished runs.
 
 ## Run your own exports
 
@@ -192,6 +197,65 @@ recon dns --help
 recon analyze --help
 recon merge --help
 ```
+
+## File structure
+
+Start with `recon --help` to use the tool. Use this map when you need to change it.
+
+```text
+recon_tool/
+├── .github/                   GitHub settings
+│   └── workflows/             Automated checks
+│       └── ci.yml             Tests Python 3.11–3.14 and checks the man page
+├── .gitignore                 Keeps local config, builds, and reports out of Git
+├── README.md                  Setup, commands, and project map
+├── pyproject.toml             Builds the package and installs the recon command
+├── recon.example.toml         Starter config with input, scope, and output paths
+├── scope.example.txt          Sample allowlist
+├── dev1/                      Wires the workflow together
+│   ├── cli.py                 Routes public recon commands
+│   ├── runner.py              Reads config and checks targets and scope
+│   ├── collectors.py          Finds and reads saved input files
+│   ├── importers.py           Reads Nmap, httpx, discovery, and DNS exports
+│   ├── pipeline.py            Runs stages and hands results to reporting
+│   ├── loopback.py            Checks a local HTTP service and handles retries
+│   ├── checkpoint.py          Saves progress and checks hashes before resume
+│   └── shutdown.py            Handles SIGINT and SIGTERM at stage boundaries
+├── dev2/                      Cleans saved DNS and discovery results
+│   └── dev2.py                Normalizes hosts, addresses, and aliases
+├── dev3/                      Validates scope and saved service results
+│   ├── artifacts.py           Checks service fields and cleans banners
+│   ├── parsers.py             Reads saved text and JSON tool output
+│   └── scope.py               Matches hosts and IPs against scope entries
+├── dev4/                      Analyzes saved URLs and JavaScript
+│   ├── dev4.py                Connects script analysis to the CLI
+│   └── analysis.py            Extracts paths, parameter names, and secret hints
+├── dev5/                      Builds reports and compares runs
+│   ├── merge.py               Joins findings and writes report files
+│   ├── render.py              Cleans text for terminal and Markdown output
+│   └── snapshot.py            Builds stable finding IDs and classifies changes
+├── man/                       Command reference
+│   └── recon-tool.1           Shows flags, config, formats, and exit codes
+├── schemas/                   Example JSON for each stage, the report, and the manifest
+└── tests/                     Checks stage rules, imports, full runs, and recovery
+```
+
+The `dev1` through `dev5` README files explain each module's role. Users run `recon` for every command.
+
+## What's Different from the CSC Repo
+
+This table uses the CSC Dev3 checkout we reviewed at `f464d5b`. Use it to compare that baseline with this release.
+
+| Area | Reviewed CSC Dev3 baseline | This repo |
+| --- | --- | --- |
+| Modes | Dev3 had separate audit and CTF scan settings | Both modes process saved results. Audit rejects directory findings. An optional HTTP check stays on loopback. |
+| Multi-tool imports | Dev3 parsed output from its own tool chain | One run can combine saved Nmap XML, httpx JSONL, subfinder, amass, DNS, URLs, and scripts |
+| IPv4 and IPv6 | The v1 scope and output rules used IPv4 | Targets, CIDRs, DNS records, and service addresses support both |
+| Scope guardrails | Audit stopped on out-of-scope targets. CTF could warn and continue. | Both modes enforce the allowlist. Exclusions win, and each imported host must be in the target list. |
+| Snapshot diffs | The reporting plan described a combined report | `recon diff` compares versioned snapshots and flags new services, address changes, removals, and certificate expiry |
+| Output sanitization | Dev3 produced service JSON | CSV escapes formula prefixes. Text and Markdown diff views clean control characters and table delimiters. |
+| Checkpoint recovery | The reviewed tree had no run-level resume command | Artifact runs can resume from verified stage checkpoints after a failure or signal |
+| Tests | The reviewed tree had no tracked automated suite | Tests cover imports, scope, IPv6, output, recovery, and loopback. CI targets Python 3.11–3.14. |
 
 ## Run the tests
 
