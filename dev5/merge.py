@@ -14,12 +14,13 @@ from tempfile import TemporaryDirectory
 if __name__ == "__main__" and not __package__:
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
+from dev1.output_settings import REPORT_FILES
 from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS
 from dev3.artifacts import invalid_record_host, invalid_service_field, ip_literal, strings
 from dev3.scope import normalized_name
 
 from dev5.snapshot import snapshot
-from dev5.render import ANSI, TERMINAL_HOST_LIMIT, host_report_blocks, terminal_text
+from dev5.render import csv_row, TERMINAL_HOST_LIMIT, host_report_blocks, terminal_text
 
 REPORT_FORMAT_VERSION = 2
 
@@ -162,14 +163,6 @@ def merge(inputs, diagnostics):
     return [hosts[key] for key in sorted(hosts)]
 
 
-def csv_row(*fields):
-    # Spreadsheets may evaluate imported strings beginning with these characters.
-    fields = (ANSI.sub("", value) if isinstance(value, str) else value for value in fields)
-    return tuple("'" + value if isinstance(value, str) and value.lstrip(" ").startswith(
-        ("=", "+", "-", "@", "\t", "\r", "\n")
-    ) else value for value in fields)
-
-
 def saved_tool_provenance(destination, input_hashes):
     """Keep source links when rebuilding a report from the same processed files."""
     try:
@@ -180,10 +173,12 @@ def saved_tool_provenance(destination, input_hashes):
             or not isinstance(previous.get("tool_outputs"), dict)
             or not isinstance(previous.get("artifact_inputs"), dict)):
         return {}
-    return {key: previous[key] for key in ("artifact_inputs", "tool_outputs")}
+    return {key: previous[key] for key in ("artifact_inputs", "tool_outputs", "format_warnings")
+            if key in previous}
 
 
-def report(source, destination, *, run_info=None, quiet=False, output_format="text"):
+def report(source, destination, *, run_info=None, quiet=False, output_format="text",
+           overwrite=False, format_warnings=()):
     started = datetime.now(timezone.utc).isoformat()
     try:
         inputs, hashes, diagnostics, status = read_inputs(source)
@@ -215,8 +210,6 @@ def report(source, destination, *, run_info=None, quiet=False, output_format="te
                 raise ValueError(f"{STAGE_LABELS[name]}: invalid or degraded stage output")
             result["execution"] = "ok"
         meta.update(run_info)
-    else:
-        meta.update(saved_tool_provenance(destination, hashes))
     # Only aggregate fields are rendered into the shareable Markdown.
     markdown = (
         "# Recon report\n\n"
@@ -229,8 +222,11 @@ def report(source, destination, *, run_info=None, quiet=False, output_format="te
         markdown += f"| {STAGE_LABELS[name]} | {result['records']} | {result['rejected']} | {result['execution']} |\n"
 
     canonical = snapshot(records)
+    if destination.is_symlink():
+        raise ValueError("report output directory cannot be a symbolic link")
     destination.mkdir(parents=True, exist_ok=True)
-    exports = ("report.json", "report.md", "report.txt", "report.csv", "snapshot.json")
+    exports = (*REPORT_FILES.values(), "snapshot.json")
+    bundle_names = (*exports, "run-meta.json")
     preview = []
     selected = None
     with (destination / ".report.lock").open("a") as lock, TemporaryDirectory(
@@ -266,14 +262,34 @@ def report(source, destination, *, run_info=None, quiet=False, output_format="te
         for name in exports:
             with (stage / name).open("rb") as stream:
                 meta["reports"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        (stage / "run-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         fcntl.flock(lock, fcntl.LOCK_EX)
+        manifest = destination / "run-meta.json"
+        incomplete_run = run_info is not None and not (manifest.exists() or manifest.is_symlink())
+        for name in bundle_names:
+            path = destination / name
+            if not path.is_symlink() and path.is_dir():
+                raise ValueError(f"expected a report file, found a directory at {path}")
+        if not overwrite and not incomplete_run and any(
+            (destination / name).exists() or (destination / name).is_symlink() for name in bundle_names
+        ):
+            raise ValueError(f"report files already exist in {destination}; use --overwrite to replace them")
+        if run_info is None:
+            meta.update(saved_tool_provenance(destination, hashes))
+        previous_warnings = meta.get("format_warnings", [])
+        if not isinstance(previous_warnings, list):
+            previous_warnings = []
+        meta["format_warnings"] = list(dict.fromkeys(
+            [message for message in previous_warnings if isinstance(message, str)] + list(format_warnings)
+        ))
+        (stage / "run-meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         (destination / "run-meta.json").unlink(missing_ok=True)
-        for name in (*exports, "run-meta.json"):
+        for name in bundle_names:
             (stage / name).replace(destination / name)
         if not quiet and output_format != "text":
-            filename = {"json": "report.json", "markdown": "report.md", "csv": "report.csv"}[output_format]
+            filename = REPORT_FILES[output_format]
             selected = (destination / filename).open(encoding="utf-8", newline="")
+    for warning in format_warnings:
+        print(terminal_text(f"warning: {warning}"), file=sys.stderr)
     for diagnostic in diagnostics:
         print(terminal_text(f"note: {diagnostic}"), file=sys.stderr)
     if selected is not None:
@@ -296,9 +312,10 @@ def main(argv=None, *, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("--in", dest="source", type=Path, required=True, help="read the three processed JSON files here")
     parser.add_argument("--out", dest="destination", type=Path, required=True, help="write the report files here")
+    parser.add_argument("--overwrite", action="store_true", help="replace existing report files")
     args = parser.parse_args(argv)
     try:
-        report(args.source, args.destination)
+        report(args.source, args.destination, overwrite=args.overwrite)
     except (ValueError, OSError) as exc:
         parser.error(terminal_text(str(exc)))
     return 0

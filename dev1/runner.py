@@ -8,15 +8,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-from dev1.collectors import COLLECTORS, collector_for, read_bounded
+from dev1.collectors import COLLECTORS, FORMATS, collector_for, read_bounded
 from dev3.scope import _load_scope, check_targets, is_in_scope, normalized_name
+from dev1.output_settings import REPORT_FILES, choose_format
 from dev1.stages import STAGE_FILES
 from dev5.merge import report
 from dev5.render import markdown_cell, terminal_text
 
 PATH_FIELDS = {"input", "scope", "out_dir", "artifacts", "exclude"}
 REQUIRED = {"input", "scope", "out_dir", "mode"}
-FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection", "max_targets", "import_workers"}
+FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection", "max_targets", "import_workers",
+                          "output_format", "tool_output_format"}
 MAX_TARGETS = 100_000
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,24 +62,63 @@ def settings_table(values, label, base):
     return result
 
 
+def stage_settings(raw, base):
+    if not isinstance(raw, dict):
+        raise ValueError("stages must be a table")
+    stages = {}
+    for name, stage in raw.items():
+        label = f"stages.{name}"
+        if name not in STAGE_FILES:
+            raise ValueError(f"unknown stage {label}")
+        if not isinstance(stage, dict):
+            raise ValueError(f"{label} must be a table")
+        for key in stage.keys() - {"import_workers", "output_format", "tools"}:
+            raise ValueError(f"unknown setting {label}.{key}")
+        settings = settings_table(
+            {key: value for key, value in stage.items() if key != "tools"}, label, base
+        )
+        tools = stage.get("tools", {})
+        if not isinstance(tools, dict):
+            raise ValueError(f"{label}.tools must be a table")
+        tool_names = {Path(STAGE_FILES[name]).stem, *(Path(file).stem for file in FORMATS.get(name, ()))}
+        settings["tools"] = {}
+        for tool, tool_config in tools.items():
+            section = f"{label}.tools.{tool}"
+            if tool not in tool_names:
+                raise ValueError(f"unknown tool {section}")
+            if not isinstance(tool_config, dict):
+                raise ValueError(f"{section} must be a table")
+            for key in tool_config.keys() - {"output_format"}:
+                raise ValueError(f"unknown setting {section}.{key}")
+            settings["tools"][tool] = settings_table(tool_config, section, base)
+        stages[name] = settings
+    return stages
+
+
 def resolve(args):
     path = (args.config or Path("recon.toml")).resolve()
-    cli = {key: getattr(args, key) for key in FIELDS if getattr(args, key) is not None}
+    cli = {key: value for key in FIELDS if (value := getattr(args, key, None)) is not None}
+    stages = {}
+    format_layers = []
     if args.config is None and not path.exists():
         if args.profile:
             raise ValueError("--profile requires a config file")
         values = settings_table(cli, "CLI", Path.cwd())
+        format_layers.append(("CLI", values.copy()))
     else:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
-        for key in config.keys() - {"default_profile", "defaults", "profiles"}:
+        for key in config.keys() - {"default_profile", "defaults", "profiles", "stages"}:
             raise ValueError(f"unknown setting {key}")
         base = path.parent
+        stages = stage_settings(config.get("stages", {}), base)
         values = settings_table(
             {"input": "targets.txt", "scope": "scope.txt", "out_dir": "out", "mode": "audit"},
             "built-in defaults", base,
         )
-        values.update(settings_table(config.get("defaults", {}), "defaults", base))
+        defaults = settings_table(config.get("defaults", {}), "defaults", base)
+        values.update(defaults)
+        format_layers.append(("defaults", defaults))
         profiles = config.get("profiles", {})
         if not isinstance(profiles, dict):
             raise ValueError("profiles must be a table")
@@ -95,11 +136,23 @@ def resolve(args):
             if profile not in profiles:
                 raise ValueError(f"unknown profile {profile!r}")
             values.update(profiles[profile])
-        values.update(settings_table(cli, "CLI", Path.cwd()))
+            format_layers.append((f"profiles.{profile}", profiles[profile]))
+        overrides = settings_table(cli, "CLI", Path.cwd())
+        values.update(overrides)
+        format_layers.append(("CLI", overrides))
     missing = REQUIRED - values.keys()
     if missing:
         raise ValueError(f"missing settings: {', '.join(sorted(missing))}")
     values.setdefault("import_workers", 4 if values["mode"] == "ctf" else 2)
+    values["stages"] = stages
+    values["format_candidates"] = {
+        key: [(f"{label}.{key}", layer[key]) for label, layer in reversed(format_layers) if key in layer]
+        for key in ("output_format", "tool_output_format")
+    }
+    values["stage_import_workers"] = {
+        stage: cli.get("import_workers", stages.get(stage, {}).get("import_workers", values["import_workers"]))
+        for stage in STAGE_FILES
+    }
     return values
 
 
@@ -232,7 +285,8 @@ def stream_check(values):
 def check(values):
     kept, _ = prepare_run(values)
     print(json.dumps({
-        **{key: str(value) for key, value in values.items()},
+        **{key: str(value) if not isinstance(value, dict) else value
+           for key, value in values.items() if key != "format_candidates"},
         "target_count": len(kept),
         "module_sources": {
             "passive_recon": (ROOT / "dev2" / "dev2.py").is_file(),
@@ -270,7 +324,8 @@ def main(argv=None, *, prog=None):
     parser.add_argument("--exclude", help="block hosts, domains, and IP ranges from this file")
     parser.add_argument("--collection", choices=tuple(COLLECTORS), help="read saved files only or add a local HTTP check")
     parser.add_argument("--import-workers", type=int, help="read up to this many saved exports at once per stage")
-    parser.add_argument("--output-format", choices=("text", "json", "markdown", "csv"),
+    parser.add_argument("--overwrite", action="store_true", help="replace an existing report bundle with report")
+    parser.add_argument("--output-format", choices=tuple(REPORT_FILES),
                         help="choose what run or report prints (default: text)")
     parser.add_argument("--max-targets", type=int, help="limit distinct targets per run (default: 100000)")
     parser.add_argument("--stream-targets", action="store_true", help="check scope line by line without running imports")
@@ -294,6 +349,8 @@ def main(argv=None, *, prog=None):
         args.command, args.mode, args.scope = "run", mode, scope
     if args.command is None:
         args.command = "check"
+    if args.overwrite and args.command != "report":
+        parser.error("--overwrite requires report")
     if args.output_format and args.command not in ("run", "report"):
         parser.error("--output-format requires run or report")
     if args.stream_targets and args.command != "check":
@@ -335,10 +392,16 @@ def main(argv=None, *, prog=None):
                 stream_check(values)
             else:
                 check(values)
-        elif args.command == "report":
-            report(values["out_dir"], values["out_dir"] / "report", quiet=args.quiet,
-                   output_format=args.output_format or "text")
         else:
+            format_warnings = []
+            output_format = choose_format(
+                values["format_candidates"]["output_format"], REPORT_FILES, warnings=format_warnings
+            )
+            if args.command == "report":
+                report(values["out_dir"], values["out_dir"] / "report", quiet=args.quiet,
+                       output_format=output_format, overwrite=args.overwrite, format_warnings=format_warnings)
+                return 0
+
             from dev1.pipeline import execute
             from dev1.shutdown import shutdown_signal
 
@@ -346,7 +409,7 @@ def main(argv=None, *, prog=None):
                 targets, scope_hash = prepare_run(values)
                 return execute(values, targets, scope_hash, resume=args.resume, quiet=args.quiet,
                                verbose=args.verbose, strict_hash=args.strict_hash,
-                               output_format=args.output_format or "text",
+                               output_format=output_format, format_warnings=format_warnings,
                                interrupted=interrupted)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(terminal_text(str(exc)))

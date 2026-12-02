@@ -18,6 +18,14 @@ def markdown_cell(value):
     return value.replace("|", "&#124;").replace("!", "&#33;").replace("[", "&#91;").replace("]", "&#93;")
 
 
+def csv_row(*fields):
+    # Spreadsheets may evaluate imported strings beginning with these characters.
+    fields = (ANSI.sub("", value) if isinstance(value, str) else value for value in fields)
+    return tuple("'" + value if isinstance(value, str) and value.lstrip(" ").startswith(
+        ("=", "+", "-", "@", "\t", "\r", "\n")
+    ) else value for value in fields)
+
+
 TERMINAL_HOST_LIMIT = 20
 
 

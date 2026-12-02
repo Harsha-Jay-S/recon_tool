@@ -48,12 +48,11 @@ Both shortcuts process saved data. Neither starts a live scan. Use `recon check`
 
 ## Run your own exports
 
-Copy the sample config and set `artifacts = "artifacts"` under `[profiles.local]`.
-Put your exports in that folder. Then check the input and run it.
+Copy the sample config into your project folder. Put your exports in `artifacts/`, then check and run it.
 
 ```sh
 cp recon.example.toml recon.toml
-# Edit recon.toml and create your targets.txt and scope.txt files.
+# Create targets.txt and scope.txt, and update the paths in recon.toml if needed.
 recon check --config recon.toml --profile local
 recon run --config recon.toml --profile local
 ```
@@ -128,8 +127,40 @@ recon --ctf scope.txt --import-workers 1
 ```
 
 Use 1 to 8 workers. A worker reads a saved file. It does not start a tool or send network requests.
-The run's `tools/` folder has one text summary per imported file, such as `nmap.txt` or `httpx.txt`.
+The run's `tools/` folder has one summary per imported file. The default is text, such as `nmap.txt`.
 The manifest lists each original filename and hash.
+
+## Set formats for a project
+
+Keep `recon.toml`, `targets.txt`, `scope.txt`, and `artifacts/` in the same folder.
+Each run gets a fresh `out/run-…/` folder with its own stage files, tools, and reports.
+
+```toml
+[defaults]
+artifacts = "artifacts"
+out_dir = "out"
+output_format = "text"       # What the final report prints
+tool_output_format = "text"  # What saved tool summaries use
+
+# Active recon results
+[stages.active_recon]
+import_workers = 4
+output_format = "text"
+
+[stages.active_recon.tools.nmap]
+output_format = "csv"        # Save tools/nmap.csv
+```
+
+Tool summaries support `text`, `json`, and `csv`. The tool setting wins over the
+stage setting, then the project default. An unsupported format gives a warning
+and falls back to the next supported setting, or text. The run still finishes,
+and the warning appears in `run-meta.json`. XML can be an input even though
+the tool cannot write XML summaries.
+
+Use the same sections under `stages.passive_recon` or `stages.api_analysis`.
+Use the tool's name as the final section, such as `httpx`, `subfinder`, or
+`api-findings` for the combined API input. Stage worker counts override the
+mode default. An explicit `--import-workers N` sets the count for every stage.
 
 ## Read reports and compare runs
 
@@ -170,14 +201,16 @@ Keep detailed reports local when source fields contain private data. Share the s
 Rebuild a report from the processed stage files in a run directory:
 
 ```sh
-recon report --config recon.toml --out-dir out/run-EXAMPLE
-# Or call the merger directly with any processed stage directory.
-recon merge --in ./out/run-EXAMPLE --out ./report
+recon report --config recon.toml --out-dir out/run-EXAMPLE --overwrite
+# Omit --overwrite if the destination has no report files yet.
+recon merge --in ./out/run-EXAMPLE --out ./report --overwrite
 ```
 
 The merger lists invalid rows in the manifest. Missing files or malformed JSON stop the merge and preserve the previous report.
 It writes the manifest last. Use the hashes there to check the exported files.
 Both report commands also read older run folders. The new processed filename wins if both names exist.
+`--overwrite` only replaces report files. It leaves stage files, tool summaries,
+checkpoints, and any other documents in the report folder alone.
 
 New manifests use `report_format_version: 2`. JSON stage keys use
 `passive_recon`, `active_recon`, `api_analysis`, and `report` where applicable.
@@ -223,6 +256,8 @@ For example, `recon --ctf scope.txt --max-targets 500` overrides the target limi
 | `mode`, `artifacts`, `exclude` | `--mode`, `--artifacts`, `--exclude` |
 | `collection`, `health_port`, `health_retries` | `--collection`, `--health-port`, `--health-retries` |
 | `max_targets`, `import_workers` | `--max-targets`, `--import-workers` |
+| `output_format` | `--output-format` |
+| `tool_output_format` | Set it in TOML for saved tool summaries |
 
 For a flag-only `check` or `run`, pass `--in`, `--scope`, `--mode`, `--out-dir`, and `--artifacts`.
 For the standalone DNS and script commands, run the help below. Both take `--in`, `--scope`, `--mode`, `--artifact`, and `--out`.

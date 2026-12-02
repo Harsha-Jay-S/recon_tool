@@ -26,7 +26,7 @@ The command opens the artifact files to verify readability.
 .TP
 .B run
 Process all three input artifacts. Print the new run directory under out_dir.
-The tools folder contains text summaries per supplied export.
+The tools folder contains a summary per supplied export. Text is the default.
 The report directory includes report.txt, JSON, CSV, Markdown, and the run
 manifest. The terminal shows up to 20 hosts. Read report.txt for all hosts. The manifest records
 input and report hashes, stage status, and elapsed time for the three input stages. A failed stage writes
@@ -43,12 +43,19 @@ and logs invalid rows as rejected.
 .BI \-\-import-workers " N"
 Read independent saved exports in parallel within each stage.
 Accepts 1 through 8. Defaults to 2 in audit and 4 in CTF.
-The TOML key is import_workers. An explicit flag applies to the current run.
+The TOML key is import_workers. A stage can override it in TOML. An explicit
+flag applies to every stage in the current run.
 .TP
 .BI \-\-output-format " text|json|markdown|csv"
 Choose what run and report print. Text is the default.
 The other formats put only the selected report on stdout.
-The full bundle is always saved. Quiet mode suppresses the printout.
+The TOML key is output_format. An unsupported TOML value warns and uses
+the next supported default. The full bundle is always saved.
+Quiet mode suppresses the printout.
+.TP
+.B \-\-overwrite
+Use with report or merge to replace existing report files. It preserves
+inputs, tool summaries, stage files, and checkpoints.
 .TP
 .BI \-\-ctf " SCOPE_FILE"
 Run in CTF mode using the supplied scope file. This sets mode and scope.
@@ -169,7 +176,7 @@ For completed runs, use the timestamp and hashes in run-meta.json.
 .nf
 recon check \-\-config recon.toml
 recon run \-\-profile local
-recon report \-\-out-dir out/run-EXAMPLE
+recon report \-\-out-dir out/run-EXAMPLE \-\-overwrite
 .fi
 .SH MODULE COMMANDS
 .TP
@@ -181,6 +188,7 @@ Read saved URLs and scripts. Run recon analyze \-\-help for options.
 .TP
 .B recon merge
 Build a report from the processed files in a run directory.
+Use recon merge \-\-in RUN_DIR \-\-out REPORT_DIR.
 Run recon merge \-\-help for options.
 .PP
 Use passive-results.json, active-results.json and api-findings.json for new inputs.
@@ -265,3 +273,12 @@ Select structured JSON, Markdown summaries or terminal text.
 .BI \-\-expiry-days " DAYS"
 Review supplied certificate expiry dates within this many days.
 The default is 30. An already expired certificate is marked high attention.
+
+.SH TOOL SUMMARY SETTINGS
+Set tool_output_format in defaults or the selected profile. Set output_format
+under stages.passive_recon, stages.active_recon or stages.api_analysis to
+change a stage default. A section like stages.active_recon.tools.nmap
+overrides it for one source. Valid summary formats are text, json and csv.
+Unsupported choices warn on stderr and in run-meta.json. The next supported
+setting or text is used. Import formats such as Nmap XML are independent
+of the supported summary formats.

@@ -83,7 +83,7 @@ class RoadmapTest(unittest.TestCase):
         self.assertEqual(set(meta["inputs"]), set(LEGACY_FILES.values()))
         # The current name takes precedence if an older stage file is also present.
         (legacy / STAGE_FILES["api_analysis"]).write_text("[]")
-        result = self.invoke("--out-dir", str(legacy), command="report")
+        result = self.invoke("--out-dir", str(legacy), "--overwrite", command="report")
         self.assertEqual(result.returncode, 0, result.stderr)
         meta = json.loads((legacy / "report/run-meta.json").read_bytes())
         self.assertEqual(meta["counts"]["urls"], 0)

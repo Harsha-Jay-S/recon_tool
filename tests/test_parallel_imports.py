@@ -66,7 +66,7 @@ class ParallelImportsTest(unittest.TestCase):
         api = (run / "tools/api-findings.txt").read_text()
         self.assertIn("/api/items", api)
         self.assertNotIn("fixture-query-value", api)
-        result = self.invoke("--out-dir", str(run), command="report")
+        result = self.invoke("--out-dir", str(run), "--overwrite", command="report")
         self.assertEqual(result.returncode, 0, result.stderr)
         rebuilt = json.loads((run / "report/run-meta.json").read_bytes())
         self.assertEqual(rebuilt["tool_outputs"], outputs)
@@ -100,7 +100,7 @@ class ParallelImportsTest(unittest.TestCase):
                     self.assertIn(expected, result.stdout)
                 else:
                     self.assertEqual(result.stdout, expected)
-                    again = self.invoke("--out-dir", str(run), "--output-format", style, command="report")
+                    again = self.invoke("--out-dir", str(run), "--output-format", style, "--overwrite", command="report")
                     self.assertEqual(again.returncode, 0, again.stderr)
                     self.assertEqual(again.stdout, (run / "report" / file).read_text())
         quiet = self.invoke("--output-format", "json", "--quiet")

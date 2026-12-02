@@ -1,10 +1,29 @@
 default_profile = "local"
 
+# Paths are relative to this file.
 [defaults]
 input = "targets.txt"
 scope = "scope.txt"
+artifacts = "artifacts"
 out_dir = "out"
+
+# The final bundle always includes text, JSON, Markdown, and CSV.
+output_format = "text"      # What run or report prints
+tool_output_format = "text" # What each saved tool summary uses
 
 [profiles.local]
 mode = "audit"
-# artifacts = "artifacts"  # required for the run command
+
+# Optional stage defaults and tool overrides.
+# [stages.passive_recon]
+# output_format = "json"
+
+# [stages.active_recon]
+# import_workers = 4
+# output_format = "text"
+
+# [stages.active_recon.tools.nmap]
+# output_format = "csv"      # Save tools/nmap.csv from a saved nmap.xml
+
+# [stages.api_analysis]
+# output_format = "text"
