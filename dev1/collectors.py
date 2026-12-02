@@ -1,4 +1,5 @@
 """Local collector contracts and bounded JSON/JSONL imports."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -99,6 +100,15 @@ class LoopbackCollector(ArtifactCollector):
 
 
 COLLECTORS: dict[str, Collector] = {"artifact": ArtifactCollector(), "loopback": LoopbackCollector()}
+
+
+def import_sources(collector, sources, *, workers, wrapped):
+    """Read independent saved exports and deliver results in source order."""
+    collect = partial(collector.collect, dev2=wrapped)
+    if workers == 1 or len(sources) < 2:
+        return list(map(collect, sources))
+    with ThreadPoolExecutor(max_workers=min(workers, len(sources))) as pool:
+        return list(pool.map(collect, sources))
 
 
 def collector_for(values):

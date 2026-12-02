@@ -1,23 +1,25 @@
 """Run the supplied-artifact workflow in an isolated output directory."""
+from collections import Counter
 import fcntl
 from hashlib import sha256
+import json
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 import sys
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from time import perf_counter
 
-from dev1.collectors import collector_for, load_rows
+from dev1.collectors import collector_for, import_sources, load_rows
 from dev1.checkpoint import copy_verified_output, digest, policy_hash, reusable, run_state, write_json
-from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS
+from dev1.stages import INPUT_ALIASES, LEGACY_FILES, STAGE_FILES, STAGE_LABELS
 from dev1.loopback import LoopbackError, health_status
 from dev2.dev2 import normalize
-from dev3.artifacts import normalize_banner
-from dev3.scope import normalized_name
+from dev3.artifacts import import_service_records
 from dev4.analysis import analyze
-from dev5.merge import invalid_field, report
+from dev5.merge import report
 from dev5.render import terminal_text
+from dev5.tool_summary import write_tool_summary
 
 STAGE_CONTRACTS = {
     "passive_recon": (2, "dev2/dev2.py"),
@@ -34,20 +36,7 @@ class RunInterrupted(RuntimeError):
 
 
 def service_records(rows, targets, health_port, *, mode, retries=0):
-    records = []
-    for index, row in enumerate(rows):
-        invalid = invalid_field("active_recon", row, mode=mode)
-        if invalid:
-            raise ValueError(f"active-results.json[{index}]: invalid {invalid}")
-        host = normalized_name(row["host"])
-        if host not in targets:
-            raise ValueError(f"active-results.json[{index}]: host is outside the approved inputs")
-        if row.get("status") in ("placeholder", "degraded") or row.get("source_tool") == "none":
-            raise ValueError(f"active-results.json[{index}]: supplied record indicates degraded execution")
-        try:
-            records.append(normalize_banner({**row, "host": host}))
-        except ValueError as exc:
-            raise ValueError(f"active-results.json[{index}]: {exc}") from exc
+    records = import_service_records(rows, targets, mode=mode)
     if health_port is not None:
         if "127.0.0.1" not in targets:
             raise ValueError("loopback target was not approved by scope preflight")
@@ -82,7 +71,7 @@ def processors(targets, directory, port, mode, retries):
 
 
 def execute(values, targets, scope_hash, *, resume=None, quiet=False, verbose=False,
-            strict_hash=False, interrupted=lambda: None):
+            strict_hash=False, output_format="text", interrupted=lambda: None):
     out_dir = values["out_dir"]
     if resume is None:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -103,11 +92,12 @@ def execute(values, targets, scope_hash, *, resume=None, quiet=False, verbose=Fa
         if resume is not None and (run_dir / "report" / "run-meta.json").exists():
             raise ValueError("completed runs are immutable; start a new run to compare snapshots")
         return process_run(values, targets, scope_hash, run_dir, resume=resume is not None,
-                           quiet=quiet, verbose=verbose, strict_hash=strict_hash, interrupted=interrupted)
+                           quiet=quiet, verbose=verbose, strict_hash=strict_hash,
+                           output_format=output_format, interrupted=interrupted)
 
 
 def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
-                strict_hash, interrupted):
+                strict_hash, output_format, interrupted):
     directory = values["artifacts"]
     mode = values["mode"]
     collector = collector_for(values)
@@ -117,11 +107,15 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
     path = run_dir / "checkpoint.json"
     state = run_state(path, identity, resume=resume)
     if not quiet:
-        print(f"run directory: {run_dir}", flush=True)
+        print(terminal_text(f"run directory: {run_dir}"),
+              file=sys.stdout if output_format == "text" else sys.stderr, flush=True)
     started = datetime.now(timezone.utc).isoformat()
     stage_seconds = {}
     status = dict.fromkeys((*STAGE_FILES, "report"), "pending")
     hashes = {}
+    tool_outputs = {}
+    workers = values.get("import_workers", 4 if mode == "ctf" else 2)
+    staging = TemporaryDirectory(prefix=".tool-summaries-", dir=run_dir)
     notes = []
     reused = []
     stage = "passive_recon"
@@ -137,10 +131,11 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
             start = perf_counter()
             name = STAGE_FILES[stage]
             output = run_dir / name
+            sources = collector.sources(directory, stage)
+            imports = import_sources(collector, sources, workers=workers, wrapped=wrapped)
             rows = []
             source_fingerprints = []
-            for source in collector.sources(directory, stage):
-                observed, fingerprint = collector.collect(source, dev2=wrapped)
+            for source, (observed, fingerprint) in zip(sources, imports):
                 hashes[source.name] = fingerprint
                 source_fingerprints.append(f"{source.name}:{fingerprint}")
                 rows.extend(observed)
@@ -162,6 +157,21 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
                          "dependencies": dependencies, "notes": stage_notes, "contract": signature}
                 state["stages"][stage] = saved
                 write_json(path, state)
+            stems = Counter(source.stem for source in sources)
+            for source, (observed, fingerprint) in zip(sources, imports):
+                stem = source.stem
+                if stem in (Path(LEGACY_FILES[stage]).stem, INPUT_ALIASES[stage]):
+                    stem = Path(STAGE_FILES[stage]).stem
+                filename = (source.name if stems[source.stem] > 1 else stem) + ".txt"
+                summary = Path(staging.name) / filename
+                if stage == "api_analysis":
+                    # This stage has a single input. Show the analyzed paths, not raw script or URL text.
+                    observed = json.loads(output.read_bytes()) if can_reuse else records
+                write_tool_summary(summary, stage, source, observed)
+                tool_outputs[f"tools/{filename}"] = {
+                    "source": source.name, "source_sha256": fingerprint,
+                    "sha256": digest(summary),
+                }
             for script, file_hash in saved["dependencies"].items():
                 hashes[f"script:{script}"] = file_hash
             notes.extend(saved["notes"])
@@ -176,9 +186,23 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
         stage = "report"
         if number := interrupted():
             raise RunInterrupted(number)
-        report(run_dir, run_dir / "report", quiet=quiet, run_info={
+        tools = run_dir / "tools"
+        if tools.is_symlink():
+            raise ValueError("tools output directory cannot be a symbolic link")
+        tools.mkdir(exist_ok=True)
+        files = {Path(name).name for name in tool_outputs}
+        previous = state.get("tool_files", [])
+        for filename in previous:
+            if (isinstance(filename, str) and Path(filename).name == filename
+                    and filename.endswith(".txt") and filename not in files):
+                (tools / filename).unlink(missing_ok=True)
+        state["tool_files"] = sorted(files)
+        write_json(path, state)
+        for filename in files:
+            (Path(staging.name) / filename).replace(tools / filename)
+        report(run_dir, run_dir / "report", quiet=quiet, output_format=output_format, run_info={
             "started": started, "mode": mode, "scope_sha256": scope_hash,
-            "artifact_inputs": hashes, "stages": {**status, "report": "ok"},
+            "artifact_inputs": hashes, "tool_outputs": tool_outputs, "import_workers": workers, "stages": {**status, "report": "ok"},
             "stage_notes": notes, "stage_seconds": stage_seconds, "reused_stages": reused,
         })
         (run_dir / "failure.json").unlink(missing_ok=True)
@@ -200,4 +224,6 @@ def process_run(values, targets, scope_hash, run_dir, *, resume, quiet, verbose,
         except OSError as log_error:
             print(f"could not save failure diagnostics: {log_error}", file=sys.stderr)
         return 128 + exc.number if isinstance(exc, RunInterrupted) else 1
+    finally:
+        staging.cleanup()
     return 0

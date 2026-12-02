@@ -16,7 +16,7 @@ from dev5.render import markdown_cell, terminal_text
 
 PATH_FIELDS = {"input", "scope", "out_dir", "artifacts", "exclude"}
 REQUIRED = {"input", "scope", "out_dir", "mode"}
-FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection", "max_targets"}
+FIELDS = PATH_FIELDS | {"mode", "health_port", "health_retries", "collection", "max_targets", "import_workers"}
 MAX_TARGETS = 100_000
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +33,11 @@ def settings_table(values, label, base):
         if key == "max_targets":
             if type(value) is not int or not 1 <= value <= 1_000_000:
                 raise ValueError(f"{field} must be between 1 and 1000000")
+            result[key] = value
+            continue
+        if key == "import_workers":
+            if type(value) is not int or not 1 <= value <= 8:
+                raise ValueError(f"{field} must be between 1 and 8")
             result[key] = value
             continue
         if key == "health_retries":
@@ -94,6 +99,7 @@ def resolve(args):
     missing = REQUIRED - values.keys()
     if missing:
         raise ValueError(f"missing settings: {', '.join(sorted(missing))}")
+    values.setdefault("import_workers", 4 if values["mode"] == "ctf" else 2)
     return values
 
 
@@ -263,6 +269,9 @@ def main(argv=None, *, prog=None):
     parser.add_argument("--health-port", type=int, help="check HTTP on this port at 127.0.0.1")
     parser.add_argument("--exclude", help="block hosts, domains, and IP ranges from this file")
     parser.add_argument("--collection", choices=tuple(COLLECTORS), help="read saved files only or add a local HTTP check")
+    parser.add_argument("--import-workers", type=int, help="read up to this many saved exports at once per stage")
+    parser.add_argument("--output-format", choices=("text", "json", "markdown", "csv"),
+                        help="choose what run or report prints (default: text)")
     parser.add_argument("--max-targets", type=int, help="limit distinct targets per run (default: 100000)")
     parser.add_argument("--stream-targets", action="store_true", help="check scope line by line without running imports")
     parser.add_argument("--strict-hash", action="store_true", help="check parser source hashes when saving or resuming a run")
@@ -285,6 +294,8 @@ def main(argv=None, *, prog=None):
         args.command, args.mode, args.scope = "run", mode, scope
     if args.command is None:
         args.command = "check"
+    if args.output_format and args.command not in ("run", "report"):
+        parser.error("--output-format requires run or report")
     if args.stream_targets and args.command != "check":
         parser.error("--stream-targets requires check")
     if args.resume and args.command != "run":
@@ -325,7 +336,8 @@ def main(argv=None, *, prog=None):
             else:
                 check(values)
         elif args.command == "report":
-            report(values["out_dir"], values["out_dir"] / "report", quiet=args.quiet)
+            report(values["out_dir"], values["out_dir"] / "report", quiet=args.quiet,
+                   output_format=args.output_format or "text")
         else:
             from dev1.pipeline import execute
             from dev1.shutdown import shutdown_signal
@@ -334,6 +346,7 @@ def main(argv=None, *, prog=None):
                 targets, scope_hash = prepare_run(values)
                 return execute(values, targets, scope_hash, resume=args.resume, quiet=args.quiet,
                                verbose=args.verbose, strict_hash=args.strict_hash,
+                               output_format=args.output_format or "text",
                                interrupted=interrupted)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(terminal_text(str(exc)))

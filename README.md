@@ -118,6 +118,19 @@ The check requests `/`, requires HTTP 2xx, and rejects redirects. It retries tim
 Retry delays have jitter and a five-second ceiling. Use `--health-retries 0` for one request.
 `--health-port` alone also selects loopback. Set `--collection artifact` for offline processing.
 
+## Read saved exports in parallel
+
+Stages still finish in order. Within a stage, recon can read several saved exports at once.
+Audit uses two workers and CTF uses four by default. Set `import_workers` in TOML or override it once:
+
+```sh
+recon --ctf scope.txt --import-workers 1
+```
+
+Use 1 to 8 workers. A worker reads a saved file. It does not start a tool or send network requests.
+The run's `tools/` folder has one text summary per imported file, such as `nmap.txt` or `httpx.txt`.
+The manifest lists each original filename and hash.
+
 ## Read reports and compare runs
 
 The run contains `passive-results.json`, `active-results.json`, and `api-findings.json`.
@@ -133,6 +146,15 @@ recon diff --baseline OLD/report/snapshot.json \
 Replace `OLD` and `NEW` with run paths. JSON is the default. Use `--diff-format text` for the terminal.
 Diffs show added, removed, and changed findings. They flag new services, DNS or IP changes, and certificate expiry.
 Expiry checks use supplied dates with time zones.
+
+Choose what `run` or `report` prints with `--output-format text|json|markdown|csv`. Text is the default.
+
+```sh
+recon --audit scope.txt --output-format json > findings.json
+```
+
+JSON, CSV, and Markdown print just the report to stdout. Run paths and notes go to stderr.
+The full report bundle is written in every format. Use `--quiet` to skip printing it.
 
 | File | What it contains |
 | --- | --- |
@@ -200,7 +222,7 @@ For example, `recon --ctf scope.txt --max-targets 500` overrides the target limi
 | `input`, `scope`, `out_dir` | `--in`, `--scope`, `--out-dir` |
 | `mode`, `artifacts`, `exclude` | `--mode`, `--artifacts`, `--exclude` |
 | `collection`, `health_port`, `health_retries` | `--collection`, `--health-port`, `--health-retries` |
-| `max_targets` | `--max-targets` |
+| `max_targets`, `import_workers` | `--max-targets`, `--import-workers` |
 
 For a flag-only `check` or `run`, pass `--in`, `--scope`, `--mode`, `--out-dir`, and `--artifacts`.
 For the standalone DNS and script commands, run the help below. Both take `--in`, `--scope`, `--mode`, `--artifact`, and `--out`.

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -14,7 +15,7 @@ if __name__ == "__main__" and not __package__:
     sys.path[0] = str(Path(__file__).resolve().parents[1])
 
 from dev1.stages import LEGACY_FILES, STAGE_FILES, STAGE_LABELS
-from dev3.artifacts import invalid_service_field, ip_literal, strings
+from dev3.artifacts import invalid_record_host, invalid_service_field, ip_literal, strings
 from dev3.scope import normalized_name
 
 from dev5.snapshot import snapshot
@@ -24,17 +25,8 @@ REPORT_FORMAT_VERSION = 2
 
 
 def invalid_field(stage, record, *, mode=None):
-    if not isinstance(record, dict):
-        return "record must be an object"
-    host = record.get("host")
-    if not isinstance(host, str) or not host.rstrip(".").strip() or (
-        any(char.isspace() or not char.isprintable() for char in host)
-    ):
-        return "host"
-    try:
-        normalized_name(host)
-    except ValueError:
-        return "host"
+    if field := invalid_record_host(record):
+        return field
     if stage == "passive_recon":
         ips = record.get("ips")
         if not isinstance(ips, list) or not all(map(ip_literal, ips)) or (
@@ -178,7 +170,20 @@ def csv_row(*fields):
     ) else value for value in fields)
 
 
-def report(source, destination, *, run_info=None, quiet=False):
+def saved_tool_provenance(destination, input_hashes):
+    """Keep source links when rebuilding a report from the same processed files."""
+    try:
+        previous = json.loads((destination / "run-meta.json").read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if (not isinstance(previous, dict) or previous.get("inputs") != input_hashes
+            or not isinstance(previous.get("tool_outputs"), dict)
+            or not isinstance(previous.get("artifact_inputs"), dict)):
+        return {}
+    return {key: previous[key] for key in ("artifact_inputs", "tool_outputs")}
+
+
+def report(source, destination, *, run_info=None, quiet=False, output_format="text"):
     started = datetime.now(timezone.utc).isoformat()
     try:
         inputs, hashes, diagnostics, status = read_inputs(source)
@@ -210,6 +215,8 @@ def report(source, destination, *, run_info=None, quiet=False):
                 raise ValueError(f"{STAGE_LABELS[name]}: invalid or degraded stage output")
             result["execution"] = "ok"
         meta.update(run_info)
+    else:
+        meta.update(saved_tool_provenance(destination, hashes))
     # Only aggregate fields are rendered into the shareable Markdown.
     markdown = (
         "# Recon report\n\n"
@@ -225,6 +232,7 @@ def report(source, destination, *, run_info=None, quiet=False):
     destination.mkdir(parents=True, exist_ok=True)
     exports = ("report.json", "report.md", "report.txt", "report.csv", "snapshot.json")
     preview = []
+    selected = None
     with (destination / ".report.lock").open("a") as lock, TemporaryDirectory(
         dir=destination
     ) as temporary:
@@ -252,7 +260,7 @@ def report(source, destination, *, run_info=None, quiet=False):
             blocks = host_report_blocks(records, canonical["entities"], url_count=counts["urls"])
             for index, block in enumerate(blocks):
                 stream.write(block)
-                if not quiet and index <= TERMINAL_HOST_LIMIT:
+                if not quiet and output_format == "text" and index <= TERMINAL_HOST_LIMIT:
                     preview.append(block)
         meta["reports"] = {}
         for name in exports:
@@ -263,15 +271,25 @@ def report(source, destination, *, run_info=None, quiet=False):
         (destination / "run-meta.json").unlink(missing_ok=True)
         for name in (*exports, "run-meta.json"):
             (stage / name).replace(destination / name)
+        if not quiet and output_format != "text":
+            filename = {"json": "report.json", "markdown": "report.md", "csv": "report.csv"}[output_format]
+            selected = (destination / filename).open(encoding="utf-8", newline="")
     for diagnostic in diagnostics:
         print(terminal_text(f"note: {diagnostic}"), file=sys.stderr)
+    if selected is not None:
+        with selected:
+            shutil.copyfileobj(selected, sys.stdout)
     if not quiet:
-        print(terminal_text(f"wrote report bundle to {destination}"))
-        print()
-        print("".join(preview), end="")
-        if counts["hosts"] > TERMINAL_HOST_LIMIT:
-            print(f"\nShowing {TERMINAL_HOST_LIMIT} of {counts['hosts']} hosts. Full report at "
-                  f"{terminal_text(str(destination / 'report.txt'))}")
+        message = terminal_text(f"wrote report bundle to {destination}")
+        if output_format == "text":
+            print(message)
+            print()
+            print("".join(preview), end="")
+            if counts["hosts"] > TERMINAL_HOST_LIMIT:
+                print(f"\nShowing {TERMINAL_HOST_LIMIT} of {counts['hosts']} hosts. Full report at "
+                      f"{terminal_text(str(destination / 'report.txt'))}")
+        else:
+            print(message, file=sys.stderr)
 
 
 def main(argv=None, *, prog=None):

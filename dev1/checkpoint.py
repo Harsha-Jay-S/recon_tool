@@ -30,7 +30,8 @@ def run_state(path, identity, *, resume):
     try:
         value = json.loads(path.read_bytes())
         if (not isinstance(value, dict) or value.get("version") not in (2, VERSION)
-                or value.get("identity") != identity or not isinstance(value.get("stages"), dict)):
+                or value.get("identity") != identity or not isinstance(value.get("stages"), dict)
+                or not isinstance(value.get("tool_files", []), list)):
             raise ValueError("checkpoint version or run settings differ")
         if value["version"] == 2:
             value["stages"] = {

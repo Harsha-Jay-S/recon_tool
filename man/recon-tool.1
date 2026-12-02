@@ -26,6 +26,7 @@ The command opens the artifact files to verify readability.
 .TP
 .B run
 Process all three input artifacts. Print the new run directory under out_dir.
+The tools folder contains text summaries per supplied export.
 The report directory includes report.txt, JSON, CSV, Markdown, and the run
 manifest. The terminal shows up to 20 hosts. Read report.txt for all hosts. The manifest records
 input and report hashes, stage status, and elapsed time for the three input stages. A failed stage writes
@@ -38,6 +39,16 @@ If both names exist, the new processed filename takes precedence. To regenerate 
 via \-\-out-dir. This command preserves compatible older processed records
 and logs invalid rows as rejected.
 .SH OPTIONS
+.TP
+.BI \-\-import-workers " N"
+Read independent saved exports in parallel within each stage.
+Accepts 1 through 8. Defaults to 2 in audit and 4 in CTF.
+The TOML key is import_workers. An explicit flag applies to the current run.
+.TP
+.BI \-\-output-format " text|json|markdown|csv"
+Choose what run and report print. Text is the default.
+The other formats put only the selected report on stdout.
+The full bundle is always saved. Quiet mode suppresses the printout.
 .TP
 .BI \-\-ctf " SCOPE_FILE"
 Run in CTF mode using the supplied scope file. This sets mode and scope.

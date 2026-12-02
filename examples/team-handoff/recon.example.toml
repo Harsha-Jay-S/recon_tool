@@ -1,0 +1,13 @@
+default_profile = "audit"
+
+[defaults]
+input = "targets.txt"
+scope = "allowed.txt"
+artifacts = "artifacts"
+out_dir = "out"
+
+[profiles.audit]
+mode = "audit"
+
+[profiles.ctf]
+mode = "ctf"

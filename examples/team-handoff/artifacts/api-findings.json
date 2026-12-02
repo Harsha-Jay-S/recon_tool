@@ -1,0 +1,1 @@
+[{"host":"app.example.test","urls":["/health"],"scripts":["app.js"]}]
